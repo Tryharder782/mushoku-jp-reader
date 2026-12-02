@@ -1,0 +1,1083 @@
+import {
+  loadSettings,
+  saveSettings,
+  getScrollMap,
+  saveScrollPosition,
+  getAllWordStates,
+  setWordState,
+  getAllKanjiStates,
+  setKanjiState,
+  saveImportedBook,
+  getImportedBooks,
+  getImportedChapter,
+  deleteImportedBook,
+  getAiCached,
+  setAiCached,
+  exportFullBackup,
+  importFullBackup
+} from './db.js';
+import { DictionaryStore } from './dict.js';
+import { importBookFile } from './importer.js';
+import { explainSentenceWithLLM } from './llm.js';
+import {
+  extractKanjiChars,
+  hasKanji,
+  katakanaToHiragana,
+  alignWordReading,
+  REGISTER_META
+} from './jp-analyzer.js';
+
+const dict = new DictionaryStore();
+let settings = null;
+let wordStates = new Map();
+let kanjiStates = new Map();
+let scrollMap = {};
+let importedBooks = [];
+let currentChapter = null;
+let selectedTokenEl = null;
+let studyTab = 'search';
+let flashIndex = 0;
+let flashFlipped = false;
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+function esc(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function gradeLabel(g) {
+  if (!g) return '表外 (вне школьного списка)';
+  if (g >= 1 && g <= 6) return `${g} класс нач. школы`;
+  if (g === 8) return '常用 (средняя школа)';
+  if (g === 9 || g === 10) return '人名用 (для имён)';
+  return `Класс ${g}`;
+}
+
+function applyThemeAndTypography() {
+  document.documentElement.setAttribute('data-theme', settings.theme || 'night');
+  const root = document.documentElement.style;
+  root.setProperty('--jp-font', settings.font === 'sans' ? 'var(--font-jp-sans)' : 'var(--font-jp-serif)');
+  root.setProperty('--reader-size', `${settings.fontSize || 19}px`);
+
+  const rc = $('#reader-content');
+  if (rc) {
+    rc.classList.toggle('hl-idioms', !!settings.hlIdioms);
+    rc.classList.toggle('hl-literary', !!settings.hlLiterary);
+    rc.classList.toggle('hl-learning', !!settings.hlLearning);
+  }
+
+  const modeLbl = { smart: 'あ Умная', all: 'あ Вся', off: 'あ Выкл' };
+  $('#furigana-mode-label').textContent = modeLbl[settings.furiganaMode] || 'あ Умная';
+
+  // Sync quick popover & settings UI
+  $$('[data-set-theme]').forEach((b) => b.classList.toggle('active', b.dataset.setTheme === settings.theme));
+  $$('[data-set-font]').forEach((b) => b.classList.toggle('active', b.dataset.setFont === settings.font));
+  $$('[data-set-threshold]').forEach((b) => b.classList.toggle('active', Number(b.dataset.setThreshold) === Number(settings.furiganaThreshold)));
+  $('#pop-font-size').value = settings.fontSize || 19;
+  $('#pop-size-val').textContent = `${settings.fontSize || 19}px`;
+  $('#chk-hl-idioms').checked = !!settings.hlIdioms;
+  $('#chk-hl-literary').checked = !!settings.hlLiterary;
+  $('#chk-hl-learning').checked = !!settings.hlLearning;
+  $('#set-threshold').value = String(settings.furiganaThreshold);
+  $('#set-show-rare-always').checked = !!settings.showRareAlways;
+}
+
+function getWordKey(tok, entry) {
+  if (entry?.id) return entry.id;
+  if (tok.g) return `g:${tok.g}`;
+  return `s:${tok.b || tok.s}`;
+}
+
+function shouldShowFurigana(tok, entry, wState) {
+  if (!tok.r || !hasKanji(tok.s) && tok.r === tok.s) return false;
+  if (!tok.r) return false;
+  if (settings.furiganaMode === 'off') return false;
+  if (settings.furiganaMode === 'all') return true;
+  if (wState?.status === 'known') return false;
+
+  const thr = Number(settings.furiganaThreshold ?? 5);
+  if (thr === 0) return true;
+
+  // Check if rare kanji/reading flag exists
+  if (settings.showRareAlways && entry) {
+    if ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0))) return true;
+    const baseK = entry.k?.[0] || tok.b || tok.s;
+    const baseR = entry.r || tok.r;
+    if (hasKanji(baseK) && baseR) {
+      const aligned = alignWordReading(baseK, baseR, dict.kanjiMap);
+      if (aligned.some((a) => a.tier === 3)) return true;
+    }
+  }
+
+  // Check JLPT levels of all kanji in surface
+  const kChars = extractKanjiChars(tok.s);
+  if (!kChars.length) return true;
+  const minJlpt = Math.min(...kChars.map((c) => dict.getKanji(c)?.j || 0));
+  if (minJlpt === 0) return true; // non-JLPT kanji -> always show furigana
+  return minJlpt < thr; // e.g. thr=5 (hide N5): N4(4)<5 -> show! N5(5)<5 false -> hide!
+}
+
+function renderChapter(chapter) {
+  currentChapter = chapter;
+  settings.lastChapterId = chapter.id;
+  saveSettings(settings);
+
+  $('#top-title').textContent = chapter.title;
+  $('#top-subtitle').textContent = chapter.arcLabel || 'Импортированная книга';
+
+  const st = chapter.stats || {};
+  $('#reader-chapter-head').innerHTML = `
+    <div class="chapter-arc-tag">${esc(chapter.arcLabel || 'Локальная книга')}</div>
+    <h1 class="chapter-h1">${esc(chapter.title)}</h1>
+    <div class="chapter-stats-row">
+      <span class="stat-chip">Абзацев: ${st.paragraphs || chapter.paragraphs.length}</span>
+      <span class="stat-chip">Уник. кандзи: ${st.uniqueKanji || 0}</span>
+      ${st.kanjiByJlpt ? `<span class="stat-chip">N3–N1: ${(st.kanjiByJlpt.N3 || 0) + (st.kanjiByJlpt.N2 || 0) + (st.kanjiByJlpt.N1 || 0)}</span>` : ''}
+      <span class="stat-chip">Идиом: ${st.idioms || 0}</span>
+    </div>
+  `;
+
+  const container = $('#reader-content');
+  container.innerHTML = '';
+  const frag = document.createDocumentFragment();
+
+  chapter.paragraphs.forEach((para, pIdx) => {
+    const pEl = document.createElement('p');
+    const firstTok = para.t?.[0]?.s || '';
+    pEl.className = 'reader-para' + (firstTok.startsWith('「') || firstTok.startsWith('『') ? ' dialogue' : '');
+    pEl.dataset.pIdx = String(pIdx);
+
+    for (let tIdx = 0; tIdx < (para.t || []).length; tIdx++) {
+      const tok = para.t[tIdx];
+      if (tok.p) {
+        pEl.appendChild(document.createTextNode(tok.s));
+        continue;
+      }
+
+      const entry = tok.d ? dict.getEntry(tok.d) : null;
+      const wKey = getWordKey(tok, entry);
+      const wState = wordStates.get(wKey);
+
+      const span = document.createElement('span');
+      span.className = 'tok';
+      span.dataset.pIdx = String(pIdx);
+      span.dataset.tIdx = String(tIdx);
+      span.dataset.wKey = wKey;
+
+      if (tok.idm !== undefined) span.classList.add('is-idiom');
+      if (tok.g) span.classList.add('is-glossary');
+      if (entry && (entry.reg === 'literary' || entry.reg === 'archaic')) span.classList.add('is-literary');
+      if (wState?.status === 'learning') span.classList.add('is-learning');
+      if (wState?.status === 'known') span.classList.add('is-known');
+
+      if (tok.r && shouldShowFurigana(tok, entry, wState)) {
+        const ruby = document.createElement('ruby');
+        ruby.appendChild(document.createTextNode(tok.s));
+        const rt = document.createElement('rt');
+        rt.textContent = tok.r;
+        ruby.appendChild(rt);
+        span.appendChild(ruby);
+      } else {
+        span.textContent = tok.s;
+      }
+
+      pEl.appendChild(span);
+    }
+
+    frag.appendChild(pEl);
+  });
+
+  container.appendChild(frag);
+  renderChapterFooterNav(chapter);
+
+  // Restore scroll position
+  const saved = scrollMap[chapter.id];
+  const scrollBox = $('#reader-scroll');
+  requestAnimationFrame(() => {
+    if (saved?.paraIdx) {
+      const targetP = container.querySelector(`[data-p-idx="${saved.paraIdx}"]`);
+      if (targetP) {
+        targetP.scrollIntoView({ block: 'start' });
+        return;
+      }
+    }
+    scrollBox.scrollTop = 0;
+  });
+}
+
+function renderChapterFooterNav(chapter) {
+  const allChapters = dict.manifest?.chapters || [];
+  const idx = allChapters.findIndex((c) => c.id === chapter.id);
+  const prev = idx > 0 ? allChapters[idx - 1] : null;
+  const next = idx >= 0 && idx < allChapters.length - 1 ? allChapters[idx + 1] : null;
+  const nav = $('#reader-chapter-nav');
+  nav.innerHTML = '';
+  if (prev) {
+    const b = document.createElement('button');
+    b.className = 'outline-btn';
+    b.textContent = '← Пред. глава';
+    b.onclick = () => openChapterById(prev.id);
+    nav.appendChild(b);
+  } else {
+    nav.appendChild(document.createElement('span'));
+  }
+  if (next) {
+    const b = document.createElement('button');
+    b.className = 'primary-btn';
+    b.textContent = 'Следующая глава →';
+    b.onclick = () => openChapterById(next.id);
+    nav.appendChild(b);
+  }
+}
+
+function refreshReaderFuriganaAndClasses() {
+  if (!currentChapter) return;
+  const spans = $$('#reader-content .tok');
+  for (const span of spans) {
+    const pIdx = Number(span.dataset.pIdx);
+    const tIdx = Number(span.dataset.tIdx);
+    const tok = currentChapter.paragraphs[pIdx]?.t?.[tIdx];
+    if (!tok) continue;
+    const entry = tok.d ? dict.getEntry(tok.d) : null;
+    const wKey = span.dataset.wKey;
+    const wState = wordStates.get(wKey);
+
+    span.classList.toggle('is-learning', wState?.status === 'learning');
+    span.classList.toggle('is-known', wState?.status === 'known');
+
+    const showRb = shouldShowFurigana(tok, entry, wState);
+    const hasRubyDom = !!span.querySelector('ruby');
+    if (showRb && !hasRubyDom && tok.r) {
+      span.innerHTML = `<ruby>${esc(tok.s)}<rt>${esc(tok.r)}</rt></ruby>`;
+    } else if (!showRb && hasRubyDom) {
+      span.textContent = tok.s;
+    }
+  }
+}
+
+function buildKanjiBreakdownHtml(wordKanji, wordReading) {
+  const kChars = extractKanjiChars(wordKanji);
+  if (!kChars.length) return '';
+
+  const aligned = alignWordReading(wordKanji, wordReading, dict.kanjiMap);
+  const alignedByIdx = new Map();
+  aligned.forEach((a, idx) => alignedByIdx.set(idx, a));
+
+  let html = `<div class="kanji-section-title">Разбор по смыслу каждого кандзи (${kChars.length})</div>`;
+  const seen = new Set();
+
+  kChars.forEach((ch, idx) => {
+    const active = alignedByIdx.get(idx);
+    if (seen.has(ch) && !active) return;
+    seen.add(ch);
+    const k = dict.getKanji(ch);
+    const kSt = kanjiStates.get(ch);
+
+    if (!k) {
+      html += `<div class="kanji-card"><div class="kanji-card-top"><div class="kanji-glyph-box">${esc(ch)}</div><div class="kanji-meta"><div class="kanji-meaning">Редкий кандзи (нет в базе)</div></div></div></div>`;
+      return;
+    }
+
+    const meaningsRu = k.ru?.length ? k.ru.join(', ') : (k.en?.join(', ') || '—');
+    const jlptBadge = k.j ? `<span class="badge jlpt-${k.j}">JLPT N${k.j}</span>` : `<span class="badge">Вне JLPT</span>`;
+    const freqBadge = k.f ? `<span class="badge">Топ-${k.f}</span>` : '';
+
+    let activeHtml = '';
+    if (active) {
+      const tierCls = `tier-${active.tier || 2}`;
+      activeHtml = `
+        <div class="active-reading-box">
+          <div>Чтение в слове: <strong>${esc(active.matched)}</strong> (${esc(active.type)})</div>
+          <div class="${tierCls}" style="font-size:12px;margin-top:2px;">${esc(active.tierLabel)}</div>
+        </div>
+      `;
+    }
+
+    const radChips = (k.rad || []).map((r) => {
+      const rm = dict.getRadicalMeaning(r);
+      return `<span class="rad-chip">${esc(r)}${rm ? ` (${esc(rm)})` : ''}</span>`;
+    }).join('');
+
+    const fmtReadings = (arr) => (arr || []).map((item) => {
+      const r = typeof item === 'string' ? item : item.r;
+      const t = typeof item === 'string' ? 2 : item.t;
+      const dot = t === 1 ? '●' : t === 2 ? '◐' : '○';
+      const title = t === 1 ? 'Основное' : t === 2 ? 'Среднее' : 'Редкое';
+      return `<span class="reading-chip" title="${title}">${dot} ${esc(r)}</span>`;
+    }).join('');
+
+    html += `
+      <div class="kanji-card" data-kanji="${esc(ch)}">
+        <div class="kanji-card-top">
+          <div class="kanji-glyph-box">${esc(ch)}</div>
+          <div class="kanji-meta">
+            <div class="kanji-meaning">${esc(meaningsRu)}</div>
+            <div class="kanji-submeta">
+              ${jlptBadge}
+              ${freqBadge}
+              <span class="badge">${esc(gradeLabel(k.g))}</span>
+              <span class="badge">${k.s} черт</span>
+            </div>
+            <div style="margin-top:8px;display:flex;gap:6px;">
+              <button class="m-btn ${kSt?.status === 'learning' ? 'active' : ''}" data-kanji-act="learning" data-ch="${esc(ch)}" data-st="learning" style="padding:4px 10px;">+ Учить</button>
+              <button class="m-btn ${kSt?.status === 'known' ? 'active' : ''}" data-kanji-act="known" data-ch="${esc(ch)}" data-st="known" style="padding:4px 10px;">✓ Знаю</button>
+            </div>
+          </div>
+        </div>
+        ${activeHtml}
+        ${radChips ? `<div class="kanji-radicals"><span>Ключи/части:</span>${radChips}</div>` : ''}
+        <details class="kanji-all-readings">
+          <summary>Все чтения (● осн. / ◐ сред. / ○ редк.)</summary>
+          ${k.on?.length ? `<div style="margin-top:6px;"><strong>Онъёми:</strong> ${fmtReadings(k.on)}</div>` : ''}
+          ${k.kun?.length ? `<div style="margin-top:6px;"><strong>Кунъёми:</strong> ${fmtReadings(k.kun)}</div>` : ''}
+          ${k.nan?.length ? `<div style="margin-top:6px;"><strong>Именные (нанори):</strong> ${k.nan.map((x) => `<span class="reading-chip">${esc(x)}</span>`).join('')}</div>` : ''}
+          ${k.en?.length ? `<div class="muted-sm" style="margin-top:6px;">EN: ${esc(k.en.join(', '))}</div>` : ''}
+        </details>
+      </div>
+    `;
+  });
+
+  return html;
+}
+
+function openInspectorSheet() {
+  $('#inspector-panel').classList.remove('hidden');
+}
+
+function closeInspectorSheet() {
+  $('#inspector-panel').classList.add('hidden');
+  if (selectedTokenEl) {
+    selectedTokenEl.classList.remove('selected');
+    selectedTokenEl = null;
+  }
+}
+
+async function inspectToken(pIdx, tIdx, spanEl) {
+  if (selectedTokenEl) selectedTokenEl.classList.remove('selected');
+  selectedTokenEl = spanEl;
+  if (spanEl) spanEl.classList.add('selected');
+
+  const para = currentChapter.paragraphs[pIdx];
+  const tok = para.t[tIdx];
+  const entry = tok.d ? dict.getEntry(tok.d) : null;
+  const gl = tok.g ? dict.getGlossary(tok.g) : dict.getGlossary(tok.s);
+  const idiom = tok.idm !== undefined ? dict.getIdiom(tok.idm) : null;
+  const paraPlain = (para.t || []).map((x) => x.s).join('');
+  const idiomMatchObj = idiom ? (para.idioms || []).find((x) => x.idiomIdx === tok.idm) : null;
+
+  const wKey = getWordKey(tok, entry);
+  const wState = wordStates.get(wKey);
+
+  let html = '';
+
+  // 1. Idiom Banner (if inside an idiom like 俺の息のかかったものばかりだ)
+  if (idiom) {
+    const hasGaToNo = idiom.expr.includes('が') && idiomMatchObj?.surface?.includes('の');
+    const regInfo = REGISTER_META[idiom.register] || REGISTER_META.idiom;
+    html += `
+      <div class="insp-idiom-box">
+        <div class="insp-idiom-tag">Устойчивое выражение · 慣用句 (${esc(idiom.jlpt || 'N2')})</div>
+        <div class="insp-idiom-title">${esc(idiom.expr)}</div>
+        <div class="insp-idiom-read">${esc(idiom.reading || '')}${idiomMatchObj ? ` · В тексте: «${esc(idiomMatchObj.surface)}»` : ''}</div>
+        ${hasGaToNo ? `<div class="muted-sm" style="margin-bottom:6px;color:var(--accent);">Грамматика: частица <strong>が</strong> заменена на <strong>の</strong> внутри определительного оборота перед существительным.</div>` : ''}
+        ${idiom.literal_ru ? `<div class="insp-idiom-lit"><strong>Дословно:</strong> ${esc(idiom.literal_ru)}</div>` : ''}
+        <div class="insp-idiom-mean">${esc(idiom.meaning_ru)}</div>
+        ${idiom.note_ru ? `<div class="insp-idiom-note">💡 ${esc(idiom.note_ru)}</div>` : ''}
+        <div class="badge-row" style="margin-bottom:0;">
+          <span class="badge reg-${esc(regInfo.color)}">${esc(regInfo.label)}</span>
+        </div>
+      </div>
+    `;
+  }
+
+  // 2. Glossary Card (Mushoku Tensei lore/characters)
+  if (gl) {
+    html += `
+      <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
+        <div class="badge-row" style="margin-top:0;">
+          <span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span>
+        </div>
+        <div style="font-size:18px;font-weight:700;">${esc(gl.surface)} <span class="muted-sm">(${esc(gl.reading)})</span></div>
+        <div style="margin-top:6px;font-size:14.5px;line-height:1.45;">${esc(gl.meaning_ru)}</div>
+        ${gl.note_ru ? `<div class="muted-sm" style="margin-top:4px;">${esc(gl.note_ru)}</div>` : ''}
+      </div>
+    `;
+  }
+
+  // 3. Word Header & Meanings
+  const dispKanji = entry?.k?.[0] || tok.b || tok.s;
+  const dispRead = entry?.r || tok.r || '';
+  const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
+  const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
+
+  const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
+
+  html += `
+    <div class="insp-word-head">
+      <div>
+        <div class="insp-word-surf">${esc(dispKanji)}</div>
+        ${dispRead && dispRead !== dispKanji ? `<div class="insp-word-read">${esc(dispRead)}</div>` : ''}
+        ${tok.b && tok.b !== tok.s ? `<div class="insp-deconv">Форма в тексте: <strong>${esc(tok.s)}</strong> ← ${esc(tok.b)}${tok.rs?.length ? ` (${esc(tok.rs.join(' → '))})` : ''}</div>` : ''}
+      </div>
+    </div>
+
+    <div class="badge-row">
+      ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
+      ${entry ? `<span class="badge">${entry.c ? 'Частое слово' : 'Нечастое'}</span>` : ''}
+      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
+      ${isRareWriting ? `<span class="badge warn">Редкое написание / чтение</span>` : ''}
+    </div>
+    <div class="advice-line">${esc(regMeta.advice)}</div>
+  `;
+
+  if (entry) {
+    const glosses = entry.ru?.length ? entry.ru : (entry.en || []).map((x) => `(EN) ${x}`);
+    html += `<ul class="gloss-list">${glosses.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>`;
+  } else if (!gl && !idiom) {
+    html += `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
+  }
+
+  // 4. Mastery Strip
+  const stCur = wState?.status || 'unknown';
+  html += `
+    <div class="mastery-strip">
+      <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Не знаю</button>
+      <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">Учу</button>
+      <button class="m-btn ${stCur === 'known' ? 'active' : ''}" data-word-st="known">Знаю</button>
+      <button class="m-btn ${stCur === 'ignore' ? 'active' : ''}" data-word-st="ignore">Пропустить</button>
+    </div>
+  `;
+
+  // 5. Kanji Breakdown (if word or idiom contains kanji)
+  const kanjiSource = hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || ''));
+  const readSource = hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || ''));
+  html += buildKanjiBreakdownHtml(kanjiSource, readSource);
+
+  // 6. Context Sentence + Optional AI Analysis
+  const cacheKey = `${currentChapter.id}:${pIdx}:${tok.s}`;
+  const cachedAi = await getAiCached(cacheKey);
+
+  html += `
+    <div class="ctx-box">
+      <div class="muted-sm" style="margin-bottom:4px;">Контекст из текста:</div>
+      <div class="ctx-ja">${esc(paraPlain)}</div>
+      <div class="btn-row" style="margin-top:6px;">
+        <button class="outline-btn" id="btn-copy-ctx" style="padding:6px 10px;font-size:12px;">Копировать фразу</button>
+        <button class="primary-btn" id="btn-ai-explain" style="padding:6px 12px;font-size:12px;">✨ Разбор фразы через ИИ</button>
+      </div>
+      <div id="ai-output" class="ai-result ${cachedAi ? '' : 'hidden'}">${cachedAi ? esc(cachedAi.text) : ''}</div>
+    </div>
+  `;
+
+  const body = $('#inspector-body');
+  body.innerHTML = html;
+  body.scrollTop = 0;
+  openInspectorSheet();
+
+  // Bind word mastery buttons
+  body.querySelectorAll('[data-word-st]').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextSt = btn.dataset.wordSt;
+      const meta = {
+        surface: dispKanji,
+        reading: dispRead,
+        ru: entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || '',
+        reg: regKey,
+        jlpt: entry?.j || 0
+      };
+      const updated = await setWordState(wKey, nextSt, meta);
+      if (updated) wordStates.set(wKey, updated);
+      else wordStates.delete(wKey);
+
+      body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
+      refreshReaderFuriganaAndClasses();
+    };
+  });
+
+  // Bind kanji mastery buttons
+  body.querySelectorAll('[data-kanji-act]').forEach((btn) => {
+    btn.onclick = async () => {
+      const ch = btn.dataset.ch;
+      const targetSt = btn.dataset.kanjiAct;
+      const cur = kanjiStates.get(ch)?.status;
+      const finalSt = cur === targetSt ? 'unknown' : targetSt;
+      const updated = await setKanjiState(ch, finalSt);
+      if (updated) kanjiStates.set(ch, updated);
+      else kanjiStates.delete(ch);
+
+      const card = btn.closest('.kanji-card');
+      card.querySelectorAll('[data-kanji-act]').forEach((b) => b.classList.toggle('active', b.dataset.kanjiAct === finalSt));
+    };
+  });
+
+  $('#btn-copy-ctx').onclick = () => {
+    navigator.clipboard?.writeText(paraPlain);
+    $('#btn-copy-ctx').textContent = '✓ Скопировано';
+  };
+
+  $('#btn-ai-explain').onclick = async () => {
+    const out = $('#ai-output');
+    out.classList.remove('hidden');
+    out.textContent = 'Запрос к ИИ...';
+    try {
+      const answer = await explainSentenceWithLLM({
+        sentence: paraPlain,
+        targetWord: `${dispKanji} (${dispRead})`,
+        idiom,
+        settings
+      });
+      out.textContent = answer;
+      await setAiCached(cacheKey, answer);
+    } catch (err) {
+      out.textContent = `Ошибка: ${err.message}\nНастройте API-ключ во вкладке «Настройки».`;
+    }
+  };
+}
+
+function inspectDictionaryEntry(entry) {
+  const body = $('#inspector-body');
+  const regMeta = REGISTER_META[entry.reg] || REGISTER_META.daily;
+  const wKey = entry.id;
+  const stCur = wordStates.get(wKey)?.status || 'unknown';
+  const surf = entry.k?.[0] || entry.r;
+  const glosses = entry.ru?.length ? entry.ru : (entry.en || []);
+
+  body.innerHTML = `
+    <div class="insp-word-surf">${esc(surf)}</div>
+    ${entry.k?.length ? `<div class="insp-word-read">${esc(entry.r)}</div>` : ''}
+    <div class="badge-row">
+      ${entry.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
+      <span class="badge">${entry.c ? 'Частое слово' : 'Нечастое'}</span>
+      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
+    </div>
+    <div class="advice-line">${esc(regMeta.advice)}</div>
+    <ul class="gloss-list">${glosses.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>
+    <div class="mastery-strip">
+      <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Не знаю</button>
+      <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">Учу</button>
+      <button class="m-btn ${stCur === 'known' ? 'active' : ''}" data-word-st="known">Знаю</button>
+      <button class="m-btn ${stCur === 'ignore' ? 'active' : ''}" data-word-st="ignore">Пропустить</button>
+    </div>
+    ${buildKanjiBreakdownHtml(surf, entry.r)}
+  `;
+  openInspectorSheet();
+  body.querySelectorAll('[data-word-st]').forEach((btn) => {
+    btn.onclick = async () => {
+      const nextSt = btn.dataset.wordSt;
+      const upd = await setWordState(wKey, nextSt, {
+        surface: surf, reading: entry.r, ru: glosses[0] || '', reg: entry.reg, jlpt: entry.j || 0
+      });
+      if (upd) wordStates.set(wKey, upd);
+      else wordStates.delete(wKey);
+      body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
+    };
+  });
+}
+
+async function openChapterById(chapterId) {
+  let ch = await getImportedChapter(chapterId);
+  if (!ch) {
+    const res = await fetch(`./data/chapters/${chapterId}.json`);
+    if (!res.ok) throw new Error(`Не удалось загрузить главу ${chapterId}`);
+    ch = await res.json();
+  }
+  renderChapter(ch);
+  switchView('reader');
+}
+
+function renderLibrary() {
+  // 1. Imported books
+  const impSec = $('#imported-books-section');
+  const impList = $('#imported-books-list');
+  impList.innerHTML = '';
+  if (importedBooks.length) {
+    impSec.classList.remove('hidden');
+    for (const book of importedBooks) {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <div class="sec-head" style="margin-bottom:6px;">
+          <div>
+            <strong>${esc(book.title)}</strong>
+            <div class="muted-sm">Глав: ${book.chapters.length}</div>
+          </div>
+          <button class="outline-btn" data-del-book="${esc(book.id)}" style="padding:5px 10px;font-size:12px;">Удалить</button>
+        </div>
+        <div class="chapters-grid">
+          ${book.chapters.map((c) => `
+            <button class="ch-card" data-open-ch="${esc(c.id)}">
+              <div class="ch-card-title">${esc(c.title)}</div>
+              <div class="ch-card-meta"><span>${c.stats?.uniqueKanji || 0} кандзи</span><span>${c.stats?.idioms || 0} идиом</span></div>
+            </button>
+          `).join('')}
+        </div>
+      `;
+      impList.appendChild(card);
+    }
+  } else {
+    impSec.classList.add('hidden');
+  }
+
+  // 2. Mushoku Tensei Vol 20 arcs
+  const container = $('#mt-arcs-container');
+  container.innerHTML = '';
+  const manifest = dict.manifest;
+  if (!manifest) return;
+
+  for (const arc of manifest.arcs) {
+    const arcChapters = manifest.chapters.filter((c) => c.arcId === arc.id);
+    if (!arcChapters.length) continue;
+
+    const block = document.createElement('div');
+    block.className = 'arc-block';
+    block.innerHTML = `<div class="arc-title">${esc(arc.label)} <span class="muted-sm">(${esc(arc.jpArc)})</span></div>`;
+    const grid = document.createElement('div');
+    grid.className = 'chapters-grid';
+
+    for (const c of arcChapters) {
+      const prog = scrollMap[c.id]?.progressPct || 0;
+      const btn = document.createElement('button');
+      btn.className = 'ch-card';
+      btn.dataset.openCh = c.id;
+      btn.innerHTML = `
+        <div class="ch-card-title">${esc(c.title)}</div>
+        <div class="ch-card-meta">
+          <span>Кандзи: ${c.stats.uniqueKanji}</span>
+          <span>Идиомы: ${c.stats.idioms}</span>
+          ${prog ? `<span style="color:var(--accent);">Прочитано: ${prog}%</span>` : ''}
+        </div>
+      `;
+      grid.appendChild(btn);
+    }
+    block.appendChild(grid);
+    container.appendChild(block);
+  }
+
+  container.querySelectorAll('[data-open-ch]').forEach((b) => {
+    b.onclick = () => openChapterById(b.dataset.openCh);
+  });
+  impList.querySelectorAll('[data-open-ch]').forEach((b) => {
+    b.onclick = () => openChapterById(b.dataset.openCh);
+  });
+  impList.querySelectorAll('[data-del-book]').forEach((b) => {
+    b.onclick = async () => {
+      await deleteImportedBook(b.dataset.delBook);
+      importedBooks = await getImportedBooks();
+      renderLibrary();
+    };
+  });
+}
+
+function renderStudyView() {
+  const q = $('#dict-search-input').value.trim();
+  const resBox = $('#study-results');
+  $('#study-filters').classList.toggle('hidden', studyTab !== 'words');
+
+  if (studyTab === 'search') {
+    if (!q) {
+      resBox.innerHTML = `<div class="card muted-sm">Введите слово на японском (например, <code>息</code>, <code>決意</code>, <code>しらばっくれる</code>) или по-русски (например, <code>дыхание</code>, <code>доспех</code>).</div>`;
+      return;
+    }
+    const hits = dict.search(q, 35);
+    let html = '';
+    if (hits.idioms.length) {
+      html += `<div class="kanji-section-title">Идиомы (慣用句)</div>`;
+      html += hits.idioms.map((idm) => `
+        <div class="study-item" style="border-color:var(--idiom);">
+          <strong>${esc(idm.expr)}</strong> <span class="muted-sm">(${esc(idm.reading)})</span>
+          <div style="margin-top:4px;font-size:14px;">${esc(idm.meaning_ru)}</div>
+        </div>
+      `).join('');
+    }
+    if (hits.kanji.length) {
+      html += `<div class="kanji-section-title">Кандзи</div>`;
+      html += hits.kanji.slice(0, 8).map((k) => `
+        <div class="study-item" data-inspect-kanji="${esc(k.ch)}">
+          <strong style="font-size:20px;color:var(--accent);">${esc(k.ch)}</strong> — ${esc((k.ru || k.en || []).join(', '))}
+          <span class="badge" style="margin-left:6px;">${k.j ? `N${k.j}` : 'Вне JLPT'}</span>
+        </div>
+      `).join('');
+    }
+    if (hits.words.length) {
+      html += `<div class="kanji-section-title">Слова</div>`;
+      html += hits.words.map((w) => {
+        const reg = REGISTER_META[w.reg] || REGISTER_META.daily;
+        const g = w.ru?.length ? w.ru.join('; ') : (w.en || []).join('; ');
+        return `
+          <div class="study-item" data-inspect-word="${esc(w.id)}">
+            <div><strong>${esc(w.k?.[0] || w.r)}</strong> <span class="muted-sm">${esc(w.k?.length ? w.r : '')}</span>
+              ${w.j ? `<span class="badge jlpt-${w.j}">N${w.j}</span>` : ''}
+              <span class="badge reg-${esc(reg.color)}">${esc(reg.label)}</span>
+            </div>
+            <div style="margin-top:4px;font-size:14px;">${esc(g)}</div>
+          </div>
+        `;
+      }).join('');
+    }
+    resBox.innerHTML = html || `<div class="card muted-sm">Ничего не найдено по запросу «${esc(q)}».</div>`;
+    resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
+      el.onclick = () => {
+        const e = dict.getEntry(el.dataset.inspectWord);
+        if (e) inspectDictionaryEntry(e);
+      };
+    });
+    resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
+      el.onclick = () => {
+        const ch = el.dataset.inspectKanji;
+        $('#inspector-body').innerHTML = buildKanjiBreakdownHtml(ch, '');
+        openInspectorSheet();
+      };
+    });
+    return;
+  }
+
+  if (studyTab === 'words') {
+    const stF = $('#filter-status').value;
+    const regF = $('#filter-register').value;
+    let items = [...wordStates.values()];
+    if (stF !== 'all') items = items.filter((x) => x.status === stF);
+    if (regF === 'daily') items = items.filter((x) => x.reg === 'daily' || x.reg === 'colloquial' || x.reg === 'business');
+    if (regF === 'literary') items = items.filter((x) => x.reg === 'literary' || x.reg === 'archaic');
+    if (q) items = items.filter((x) => (x.surface || '').includes(q) || (x.reading || '').includes(q) || (x.ru || '').toLowerCase().includes(q.toLowerCase()));
+
+    resBox.innerHTML = items.length
+      ? items.map((x) => `
+        <div class="study-item" data-inspect-word="${esc(x.id)}">
+          <strong>${esc(x.surface || x.id)}</strong> <span class="muted-sm">${esc(x.reading || '')}</span>
+          <span class="badge">${esc(x.status)}</span>
+          <div style="margin-top:4px;font-size:14px;">${esc(x.ru || '')}</div>
+        </div>
+      `).join('')
+      : `<div class="card muted-sm">Пока нет сохранённых слов. Нажмите на слово в тексте и выберите «Учу» или «Знаю».</div>`;
+    resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
+      el.onclick = () => {
+        const e = dict.getEntry(el.dataset.inspectWord);
+        if (e) inspectDictionaryEntry(e);
+      };
+    });
+    return;
+  }
+
+  if (studyTab === 'kanji') {
+    const items = [...kanjiStates.values()];
+    resBox.innerHTML = items.length
+      ? items.map((ks) => {
+        const k = dict.getKanji(ks.ch);
+        return `
+          <div class="study-item" data-inspect-kanji="${esc(ks.ch)}">
+            <strong style="font-size:22px;color:var(--accent);">${esc(ks.ch)}</strong>
+            <span class="badge">${esc(ks.status)}</span>
+            ${k?.j ? `<span class="badge jlpt-${k.j}">N${k.j}</span>` : ''}
+            <span style="margin-left:8px;">${esc((k?.ru || k?.en || []).join(', '))}</span>
+          </div>
+        `;
+      }).join('')
+      : `<div class="card muted-sm">Пока нет сохранённых кандзи. Нажимайте «+ Учить» внутри карточки кандзи.</div>`;
+    resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
+      el.onclick = () => {
+        $('#inspector-body').innerHTML = buildKanjiBreakdownHtml(el.dataset.inspectKanji, '');
+        openInspectorSheet();
+      };
+    });
+    return;
+  }
+
+  if (studyTab === 'idioms') {
+    const qLow = q.toLowerCase();
+    const list = dict.idiomsDb.filter((idm) => !q || idm.expr.includes(q) || (idm.meaning_ru || '').toLowerCase().includes(qLow)).slice(0, 60);
+    resBox.innerHTML = list.map((idm) => `
+      <div class="study-item">
+        <div style="display:flex;justify-content:space-between;gap:8px;">
+          <strong>${esc(idm.expr)}</strong>
+          <span class="badge">${esc(idm.jlpt || 'N2')}</span>
+        </div>
+        <div class="muted-sm">${esc(idm.reading || '')}</div>
+        ${idm.literal_ru ? `<div class="muted-sm" style="margin-top:4px;">Досл.: ${esc(idm.literal_ru)}</div>` : ''}
+        <div style="margin-top:4px;font-size:14.5px;">${esc(idm.meaning_ru)}</div>
+      </div>
+    `).join('');
+    return;
+  }
+
+  if (studyTab === 'cards') {
+    const deck = [...wordStates.values()].filter((x) => x.status === 'learning');
+    if (!deck.length) {
+      resBox.innerHTML = `<div class="card muted-sm">Отметьте слова статусом «Учу» во время чтения, чтобы повторять их здесь.</div>`;
+      return;
+    }
+    const card = deck[flashIndex % deck.length];
+    resBox.innerHTML = `
+      <div class="flashcard" id="flashcard-box">
+        <div class="muted-sm">Карточка ${(flashIndex % deck.length) + 1} из ${deck.length}</div>
+        <div class="fc-word">${esc(card.surface)}</div>
+        ${flashFlipped ? `
+          <div style="font-size:18px;color:var(--accent);">${esc(card.reading || '')}</div>
+          <div style="font-size:16px;">${esc(card.ru || '')}</div>
+        ` : `<div class="muted-sm">Нажмите, чтобы открыть чтение и перевод</div>`}
+      </div>
+      <div class="btn-row" style="justify-content:center;">
+        <button class="outline-btn" id="fc-next">Ещё раз (Дальше)</button>
+        <button class="primary-btn" id="fc-know">✓ Выучил (Знаю)</button>
+      </div>
+    `;
+    $('#flashcard-box').onclick = () => {
+      flashFlipped = !flashFlipped;
+      renderStudyView();
+    };
+    $('#fc-next').onclick = () => {
+      flashIndex++;
+      flashFlipped = false;
+      renderStudyView();
+    };
+    $('#fc-know').onclick = async () => {
+      const upd = await setWordState(card.id, 'known', card);
+      wordStates.set(card.id, upd);
+      flashFlipped = false;
+      refreshReaderFuriganaAndClasses();
+      renderStudyView();
+    };
+  }
+}
+
+function switchView(name) {
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
+  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.nav === name));
+  if (name === 'library') renderLibrary();
+  if (name === 'study') renderStudyView();
+  if (name !== 'reader') $('#quick-style-pop').classList.add('hidden');
+}
+
+function wireEvents() {
+  // Bottom Nav & Back to Library
+  $$('.nav-btn').forEach((b) => {
+    b.onclick = () => switchView(b.dataset.nav);
+  });
+  $('#btn-back-lib').onclick = () => switchView('library');
+
+  // Reader Word Tap
+  $('#reader-content').addEventListener('click', (ev) => {
+    const tokEl = ev.target.closest('.tok');
+    if (!tokEl) return;
+    inspectToken(Number(tokEl.dataset.pIdx), Number(tokEl.dataset.tIdx), tokEl);
+  });
+
+  // Inspector Close
+  $('#inspector-backdrop').onclick = closeInspectorSheet;
+  $('#sheet-handle').onclick = closeInspectorSheet;
+
+  // Quick Furigana Cycle
+  $('#btn-furigana-cycle').onclick = () => {
+    const order = ['smart', 'all', 'off'];
+    const idx = order.indexOf(settings.furiganaMode);
+    settings.furiganaMode = order[(idx + 1) % order.length];
+    saveSettings(settings);
+    applyThemeAndTypography();
+    refreshReaderFuriganaAndClasses();
+  };
+
+  // Quick Style Popover
+  $('#btn-quick-style').onclick = (e) => {
+    e.stopPropagation();
+    $('#quick-style-pop').classList.toggle('hidden');
+  };
+  document.addEventListener('click', (e) => {
+    const pop = $('#quick-style-pop');
+    if (!pop.classList.contains('hidden') && !pop.contains(e.target) && e.target.id !== 'btn-quick-style') {
+      pop.classList.add('hidden');
+    }
+  });
+
+  $$('[data-set-theme]').forEach((b) => {
+    b.onclick = () => {
+      settings.theme = b.dataset.setTheme;
+      saveSettings(settings);
+      applyThemeAndTypography();
+    };
+  });
+  $$('[data-set-font]').forEach((b) => {
+    b.onclick = () => {
+      settings.font = b.dataset.setFont;
+      saveSettings(settings);
+      applyThemeAndTypography();
+    };
+  });
+  $$('[data-set-threshold]').forEach((b) => {
+    b.onclick = () => {
+      settings.furiganaThreshold = Number(b.dataset.setThreshold);
+      saveSettings(settings);
+      applyThemeAndTypography();
+      refreshReaderFuriganaAndClasses();
+    };
+  });
+  $('#pop-font-size').oninput = (e) => {
+    settings.fontSize = Number(e.target.value);
+    saveSettings(settings);
+    applyThemeAndTypography();
+  };
+
+  for (const [id, key] of [['#chk-hl-idioms', 'hlIdioms'], ['#chk-hl-literary', 'hlLiterary'], ['#chk-hl-learning', 'hlLearning']]) {
+    $(id).onchange = (e) => {
+      settings[key] = e.target.checked;
+      saveSettings(settings);
+      applyThemeAndTypography();
+    };
+  }
+
+  // Throttled scroll progress saving
+  let scrollTimer = null;
+  $('#reader-scroll').addEventListener('scroll', () => {
+    if (!currentChapter || scrollTimer) return;
+    scrollTimer = setTimeout(() => {
+      scrollTimer = null;
+      const box = $('#reader-scroll');
+      const rect = box.getBoundingClientRect();
+      const paras = $$('#reader-content .reader-para');
+      let topIdx = 0;
+      for (const p of paras) {
+        if (p.getBoundingClientRect().bottom > rect.top + 20) {
+          topIdx = Number(p.dataset.pIdx);
+          break;
+        }
+      }
+      const pct = Math.min(100, Math.round((box.scrollTop / Math.max(1, box.scrollHeight - box.clientHeight)) * 100));
+      scrollMap[currentChapter.id] = { paraIdx: topIdx, progressPct: pct, updatedAt: Date.now() };
+      saveScrollPosition(currentChapter.id, topIdx, pct);
+    }, 500);
+  });
+
+  // EPUB / TXT Import
+  $('#file-import-input').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const progWrap = $('#import-progress-wrap');
+    progWrap.classList.remove('hidden');
+    try {
+      const { bookMeta, chapters } = await importBookFile(file, dict, (pct, msg) => {
+        $('#import-progress-bar').style.width = `${pct}%`;
+        $('#import-progress-text').textContent = msg;
+      });
+      await saveImportedBook(bookMeta, chapters);
+      importedBooks = await getImportedBooks();
+      renderLibrary();
+      await openChapterById(chapters[0].id);
+    } catch (err) {
+      alert(`Ошибка импорта: ${err.message}`);
+    } finally {
+      progWrap.classList.add('hidden');
+      e.target.value = '';
+    }
+  };
+
+  // Offline Volume Cache
+  $('#btn-cache-offline').onclick = async () => {
+    const st = $('#offline-cache-status');
+    st.classList.remove('hidden');
+    const chapters = dict.manifest?.chapters || [];
+    let done = 0;
+    for (const c of chapters) {
+      await fetch(`./data/chapters/${c.id}.json`);
+      done++;
+      st.textContent = `Кэширование для офлайна: ${done} / ${chapters.length} глав...`;
+    }
+    st.textContent = `✓ Все ${chapters.length} глав Тома 20 сохранены для чтения без интернета!`;
+  };
+
+  // Study tabs & search
+  $$('.subtab-btn').forEach((b) => {
+    b.onclick = () => {
+      studyTab = b.dataset.studyTab;
+      $$('.subtab-btn').forEach((x) => x.classList.toggle('active', x.dataset.studyTab === studyTab));
+      renderStudyView();
+    };
+  });
+  $('#dict-search-input').oninput = () => renderStudyView();
+  $('#filter-status').onchange = () => renderStudyView();
+  $('#filter-register').onchange = () => renderStudyView();
+
+  // Settings view
+  $('#set-threshold').onchange = (e) => {
+    settings.furiganaThreshold = Number(e.target.value);
+    saveSettings(settings);
+    applyThemeAndTypography();
+    refreshReaderFuriganaAndClasses();
+  };
+  $('#set-show-rare-always').onchange = (e) => {
+    settings.showRareAlways = e.target.checked;
+    saveSettings(settings);
+    refreshReaderFuriganaAndClasses();
+  };
+  $('#set-llm-provider').onchange = (e) => {
+    const isOai = e.target.value === 'openai';
+    $('#wrap-llm-endpoint').classList.toggle('hidden', !isOai);
+    if (isOai && $('#set-llm-model').value.includes('gemini')) $('#set-llm-model').value = 'gpt-4o-mini';
+    if (!isOai && $('#set-llm-model').value.includes('gpt')) $('#set-llm-model').value = 'gemini-2.5-flash';
+  };
+  $('#btn-save-llm').onclick = async () => {
+    settings.llmProvider = $('#set-llm-provider').value;
+    settings.llmKey = $('#set-llm-key').value.trim();
+    settings.llmModel = $('#set-llm-model').value.trim();
+    settings.llmEndpoint = $('#set-llm-endpoint').value.trim();
+    await saveSettings(settings);
+    alert('Настройки ИИ сохранены локально.');
+  };
+
+  $('#btn-export-backup').onclick = async () => {
+    const data = await exportFullBackup();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `mushoku-jp-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+  };
+  $('#input-import-backup').onchange = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      await importFullBackup(data);
+      location.reload();
+    } catch (err) {
+      $('#backup-msg').textContent = `Ошибка: ${err.message}`;
+    }
+  };
+}
+
+async function boot() {
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  settings = await loadSettings();
+  wordStates = await getAllWordStates();
+  kanjiStates = await getAllKanjiStates();
+  scrollMap = await getScrollMap();
+  importedBooks = await getImportedBooks();
+
+  // Populate LLM fields
+  $('#set-llm-provider').value = settings.llmProvider || 'gemini';
+  $('#set-llm-key').value = settings.llmKey || '';
+  $('#set-llm-model').value = settings.llmModel || 'gemini-2.5-flash';
+  $('#set-llm-endpoint').value = settings.llmEndpoint || 'https://api.openai.com/v1/chat/completions';
+  $('#wrap-llm-endpoint').classList.toggle('hidden', settings.llmProvider !== 'openai');
+
+  applyThemeAndTypography();
+
+  await dict.init((pct, msg) => {
+    $('#boot-progress').style.width = `${pct}%`;
+    $('#boot-status').textContent = msg;
+  });
+
+  wireEvents();
+  await openChapterById(settings.lastChapterId || 'mt-218');
+  $('#boot-overlay').classList.add('hidden');
+}
+
+boot().catch((err) => {
+  console.error(err);
+  $('#boot-status').textContent = `Ошибка загрузки: ${err.message}`;
+});

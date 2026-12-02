@@ -1,0 +1,29 @@
+{
+  "name": "Mushoku Tensei JP Reader — N4–N3",
+  "short_name": "MT 日本語",
+  "description": "Мобильная PWA-читалка Mushoku Tensei на японском для N4–N3 с разбором кандзи, редкостью чтений и идиомами",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#121418",
+  "theme_color": "#1a1e29",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

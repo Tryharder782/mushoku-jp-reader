@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="night">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#121418" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>Mushoku Tensei JP · Читалка N4–N3</title>
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Loading Splash -->
+    <div id="boot-overlay" class="boot-overlay">
+      <div class="boot-card">
+        <div class="boot-kanji">無職転生</div>
+        <div class="boot-sub">Загрузка японско-русского словаря и базы кандзи...</div>
+        <div class="progress-track"><div id="boot-progress" class="progress-fill" style="width: 15%"></div></div>
+        <div id="boot-status" class="boot-status">Инициализация...</div>
+      </div>
+    </div>
+
+    <!-- Top App Header -->
+    <header class="top-bar">
+      <button id="btn-back-lib" class="icon-btn" title="К списку глав" aria-label="Библиотека">📚</button>
+      <div class="top-title-wrap">
+        <div id="top-title" class="top-title">無職転生 · Том 20</div>
+        <div id="top-subtitle" class="top-subtitle">Читалка N4–N3</div>
+      </div>
+      <div class="top-actions">
+        <button id="btn-furigana-cycle" class="pill-btn" title="Режим фуриганы">
+          <span id="furigana-mode-label">あ Умная</span>
+        </button>
+        <button id="btn-quick-style" class="icon-btn" title="Оформление текста" aria-label="Шрифт и тема">Aa</button>
+      </div>
+    </header>
+
+    <!-- Quick Typography Popover -->
+    <div id="quick-style-pop" class="quick-pop hidden">
+      <div class="pop-row">
+        <span class="pop-label">Тема</span>
+        <div class="seg-group">
+          <button class="seg-btn" data-set-theme="paper">Бумага</button>
+          <button class="seg-btn" data-set-theme="sepia">Сепия</button>
+          <button class="seg-btn" data-set-theme="night">Ночь</button>
+        </div>
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Шрифт</span>
+        <div class="seg-group">
+          <button class="seg-btn" data-set-font="serif">Mincho</button>
+          <button class="seg-btn" data-set-font="sans">Gothic</button>
+        </div>
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Размер: <strong id="pop-size-val">19px</strong></span>
+        <input id="pop-font-size" type="range" min="15" max="28" step="1" value="19" />
+      </div>
+      <div class="pop-row">
+        <span class="pop-label">Порог скрытия фуриганы</span>
+        <div class="seg-group">
+          <button class="seg-btn" data-set-threshold="5">N5</button>
+          <button class="seg-btn" data-set-threshold="4">N5+N4</button>
+          <button class="seg-btn" data-set-threshold="0">Показать всё</button>
+        </div>
+      </div>
+      <div class="pop-row pop-checks">
+        <label><input type="checkbox" id="chk-hl-idioms" checked /> Идиомы (慣用句)</label>
+        <label><input type="checkbox" id="chk-hl-literary" checked /> Книжные слова</label>
+        <label><input type="checkbox" id="chk-hl-learning" checked /> Мои «Учу»</label>
+      </div>
+    </div>
+
+    <!-- Main Content Views -->
+    <main class="main-area">
+      <!-- 1. READER VIEW + DESKTOP SIDE INSPECTOR -->
+      <section id="view-reader" class="view active reader-layout">
+        <div id="reader-scroll" class="reader-scroll">
+          <div id="reader-chapter-head" class="chapter-head"></div>
+          <article id="reader-content" class="reader-content" lang="ja"></article>
+          <div id="reader-chapter-nav" class="chapter-footer-nav"></div>
+        </div>
+
+        <!-- Word / Idiom / Kanji Inspector (Bottom Sheet on mobile, Side Panel on desktop) -->
+        <aside id="inspector-panel" class="inspector-panel hidden" aria-live="polite">
+          <div id="inspector-backdrop" class="inspector-backdrop"></div>
+          <div class="inspector-sheet" id="inspector-sheet">
+            <div class="sheet-handle-bar" id="sheet-handle">
+              <div class="sheet-pill"></div>
+            </div>
+            <div id="inspector-body" class="inspector-body">
+              <div class="inspector-empty">
+                <div class="empty-kanji">漢</div>
+                <p>Нажмите на любое японское слово или идиому в тексте, чтобы увидеть разбор по кандзи, редкость чтений и практическую ценность.</p>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </section>
+
+      <!-- 2. LIBRARY VIEW -->
+      <section id="view-library" class="view">
+        <div class="page-pad">
+          <div class="import-hero card">
+            <div class="import-hero-text">
+              <h2>Импорт своей книги (.epub / .txt)</h2>
+              <p>Полностью офлайн на телефоне: разбор слов, фуригана, идиомы и кандзи работают без интернета.</p>
+            </div>
+            <div class="import-actions">
+              <label class="primary-btn file-btn">
+                + Выбрать EPUB / TXT
+                <input id="file-import-input" type="file" accept=".epub,.txt,.text" hidden />
+              </label>
+            </div>
+            <div id="import-progress-wrap" class="import-progress hidden">
+              <div class="progress-track"><div id="import-progress-bar" class="progress-fill"></div></div>
+              <div id="import-progress-text" class="muted-sm">Обработка...</div>
+            </div>
+          </div>
+
+          <div id="imported-books-section" class="lib-section hidden">
+            <div class="sec-head">
+              <h3>Мои загруженные книги</h3>
+            </div>
+            <div id="imported-books-list" class="chapters-grid"></div>
+          </div>
+
+          <div class="lib-section">
+            <div class="sec-head">
+              <div>
+                <h3>無職転生 · Том 20 (Mushoku Tensei)</h3>
+                <p class="muted-sm">Арка Занобы (WN 20) и Арка Милиса/Клиффа (LN 20 / WN 21)</p>
+              </div>
+              <button id="btn-cache-offline" class="outline-btn">⬇ Скачать весь том офлайн</button>
+            </div>
+            <div id="offline-cache-status" class="muted-sm hidden" style="margin-bottom:10px;"></div>
+            <div id="mt-arcs-container"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. DICTIONARY & STUDY VIEW -->
+      <section id="view-study" class="view">
+        <div class="page-pad">
+          <div class="search-box card">
+            <input id="dict-search-input" type="search" placeholder="Поиск: кандзи, хирагана, ромадзи или по-русски (напр. 息 или дыхание)..." autocomplete="off" />
+            <div class="subtab-bar">
+              <button class="subtab-btn active" data-study-tab="search">Поиск</button>
+              <button class="subtab-btn" data-study-tab="words">Мои слова</button>
+              <button class="subtab-btn" data-study-tab="kanji">Мои кандзи</button>
+              <button class="subtab-btn" data-study-tab="idioms">Идиомы</button>
+              <button class="subtab-btn" data-study-tab="cards">Карточки</button>
+            </div>
+          </div>
+
+          <div id="study-filters" class="filter-bar hidden">
+            <select id="filter-status">
+              <option value="all">Все статусы</option>
+              <option value="learning">Учу</option>
+              <option value="known">Знаю</option>
+              <option value="ignore">Пропущено (редкие)</option>
+            </select>
+            <select id="filter-register">
+              <option value="all">Любой регистр</option>
+              <option value="daily">Только повседневные</option>
+              <option value="literary">Книжные / архаизмы</option>
+            </select>
+          </div>
+
+          <div id="study-results" class="study-results"></div>
+        </div>
+      </section>
+
+      <!-- 4. SETTINGS VIEW -->
+      <section id="view-settings" class="view">
+        <div class="page-pad settings-stack">
+          <div class="card">
+            <h3>Умная фуригана и уровень (N4–N3)</h3>
+            <p class="muted-sm">Настройте, над какими кандзи скрывать фуригану в режиме «Умная», чтобы тренировать чтение без перегрузки.</p>
+            <div class="setting-field">
+              <label>Скрывать фуригану на базовых уровнях:</label>
+              <select id="set-threshold">
+                <option value="5">Скрывать только N5 (показывать N4, N3, N2, N1)</option>
+                <option value="4">Скрывать N5 и N4 (показывать N3, N2, N1)</option>
+                <option value="3">Скрывать N5–N3 (показывать только N2, N1 и редкие)</option>
+                <option value="0">Показывать фуригану на всех кандзи</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-show-rare-always" checked /> Всегда показывать фуригану на редких/литературных чтениях (даже если кандзи знакомый)</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>✨ ИИ-разбор сложных фраз и идиом (опционально)</h3>
+            <p class="muted-sm">Базовый словарь, кандзи и 2390+ идиом работают <strong>полностью офлайн</strong>. При желании укажите свой API-ключ для глубокого контекстного разбора длинных предложений.</p>
+            <div class="setting-field">
+              <label>Провайдер:</label>
+              <select id="set-llm-provider">
+                <option value="gemini">Google Gemini API</option>
+                <option value="openai">OpenAI / Совместимый API</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label>API Ключ (хранится только в памяти вашего устройства):</label>
+              <input id="set-llm-key" type="password" placeholder="AIza... или sk-..." />
+            </div>
+            <div class="setting-field">
+              <label>Модель:</label>
+              <input id="set-llm-model" type="text" value="gemini-2.5-flash" />
+            </div>
+            <div class="setting-field hidden" id="wrap-llm-endpoint">
+              <label>Endpoint URL:</label>
+              <input id="set-llm-endpoint" type="text" value="https://api.openai.com/v1/chat/completions" />
+            </div>
+            <button id="btn-save-llm" class="primary-btn">Сохранить настройки ИИ</button>
+          </div>
+
+          <div class="card">
+            <h3>Резервная копия прогресса</h3>
+            <p class="muted-sm">Сохраните изученные слова, кандзи и импортированные книги в файл или перенесите на другое устройство.</p>
+            <div class="btn-row">
+              <button id="btn-export-backup" class="outline-btn">Экспорт JSON</button>
+              <label class="outline-btn file-btn">
+                Импорт JSON
+                <input id="input-import-backup" type="file" accept=".json" hidden />
+              </label>
+            </div>
+            <div id="backup-msg" class="muted-sm" style="margin-top:8px;"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="bottom-nav" aria-label="Основная навигация">
+      <button class="nav-btn active" data-nav="reader">
+        <span class="nav-ico">📖</span>
+        <span class="nav-lbl">Чтение</span>
+      </button>
+      <button class="nav-btn" data-nav="library">
+        <span class="nav-ico">📚</span>
+        <span class="nav-lbl">Том 20 / Книги</span>
+      </button>
+      <button class="nav-btn" data-nav="study">
+        <span class="nav-ico">漢</span>
+        <span class="nav-lbl">Словарь</span>
+      </button>
+      <button class="nav-btn" data-nav="settings">
+        <span class="nav-ico">⚙️</span>
+        <span class="nav-lbl">Настройки</span>
+      </button>
+    </nav>
+  </div>
+
+  <script src="./vendor/jszip.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

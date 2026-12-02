@@ -1,0 +1,18 @@
+{
+  "name": "mushoku-jp-reader",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Интерактивная мобильная PWA-читалка Mushoku Tensei на японском для N4–N3 с разбором кандзи, редкостью чтений и идиомами",
+  "scripts": {
+    "fetch-data": "node scripts/fetch-data.mjs",
+    "fetch-syosetsu": "node scripts/fetch-syosetsu.mjs",
+    "build": "node scripts/build.mjs",
+    "serve": "node serve.mjs",
+    "verify": "node scripts/verify.mjs"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1",
+    "kuromoji": "^0.1.2"
+  }
+}

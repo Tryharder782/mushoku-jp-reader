@@ -1,0 +1,756 @@
+{
+  "bookId": "mushoku-v20",
+  "title": "無職転生 〜異世界行ったら本気だす〜 (Том 20)",
+  "subtitle": "Web Novel Том 20 (Заноба) + LN Том 20 / WN 21 (Милис и Клифф)",
+  "builtAt": "2026-12-02T09:21:15.522Z",
+  "arcs": [
+    {
+      "id": "wn20-zanoba",
+      "label": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "jpArc": "第２０章　青年期　ザノバ編"
+    },
+    {
+      "id": "ln20-millis",
+      "label": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "jpArc": "間章〜第２１章　青年期　クリフ編"
+    }
+  ],
+  "chapters": [
+    {
+      "id": "mt-218",
+      "ep": 218,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百話「ザノバの決意」",
+      "stats": {
+        "chars": 10425,
+        "paragraphs": 472,
+        "uniqueKanji": 547,
+        "uniqueWords": 954,
+        "idioms": 3,
+        "literaryWords": 661,
+        "kanjiByJlpt": {
+          "N5": 53,
+          "N4": 93,
+          "N3": 198,
+          "N2": 63,
+          "N1": 115,
+          "other": 25
+        }
+      }
+    },
+    {
+      "id": "mt-219",
+      "ep": 219,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百一話「虫の知らせ」",
+      "stats": {
+        "chars": 12640,
+        "paragraphs": 517,
+        "uniqueKanji": 686,
+        "uniqueWords": 1264,
+        "idioms": 12,
+        "literaryWords": 783,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 102,
+          "N3": 247,
+          "N2": 91,
+          "N1": 160,
+          "other": 28
+        }
+      }
+    },
+    {
+      "id": "mt-220",
+      "ep": 220,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百二話「シーローン再び」",
+      "stats": {
+        "chars": 10465,
+        "paragraphs": 463,
+        "uniqueKanji": 623,
+        "uniqueWords": 1155,
+        "idioms": 7,
+        "literaryWords": 656,
+        "kanjiByJlpt": {
+          "N5": 56,
+          "N4": 102,
+          "N3": 224,
+          "N2": 87,
+          "N1": 133,
+          "other": 21
+        }
+      }
+    },
+    {
+      "id": "mt-221",
+      "ep": 221,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百三話「パックス王」",
+      "stats": {
+        "chars": 10438,
+        "paragraphs": 440,
+        "uniqueKanji": 663,
+        "uniqueWords": 1176,
+        "idioms": 9,
+        "literaryWords": 734,
+        "kanjiByJlpt": {
+          "N5": 61,
+          "N4": 99,
+          "N3": 234,
+          "N2": 79,
+          "N1": 153,
+          "other": 37
+        }
+      }
+    },
+    {
+      "id": "mt-222",
+      "ep": 222,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百四話「カロン砦」",
+      "stats": {
+        "chars": 10733,
+        "paragraphs": 476,
+        "uniqueKanji": 616,
+        "uniqueWords": 1139,
+        "idioms": 7,
+        "literaryWords": 791,
+        "kanjiByJlpt": {
+          "N5": 56,
+          "N4": 108,
+          "N3": 217,
+          "N2": 88,
+          "N1": 130,
+          "other": 17
+        }
+      }
+    },
+    {
+      "id": "mt-223",
+      "ep": 223,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百五話「戦争の準備」",
+      "stats": {
+        "chars": 8108,
+        "paragraphs": 373,
+        "uniqueKanji": 531,
+        "uniqueWords": 950,
+        "idioms": 9,
+        "literaryWords": 587,
+        "kanjiByJlpt": {
+          "N5": 54,
+          "N4": 95,
+          "N3": 181,
+          "N2": 74,
+          "N1": 112,
+          "other": 15
+        }
+      }
+    },
+    {
+      "id": "mt-224",
+      "ep": 224,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百六話「戦争」",
+      "stats": {
+        "chars": 7473,
+        "paragraphs": 382,
+        "uniqueKanji": 537,
+        "uniqueWords": 914,
+        "idioms": 8,
+        "literaryWords": 530,
+        "kanjiByJlpt": {
+          "N5": 57,
+          "N4": 86,
+          "N3": 171,
+          "N2": 81,
+          "N1": 125,
+          "other": 17
+        }
+      }
+    },
+    {
+      "id": "mt-225",
+      "ep": 225,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百七話「火急の知らせとザノバの真意」",
+      "stats": {
+        "chars": 11153,
+        "paragraphs": 505,
+        "uniqueKanji": 710,
+        "uniqueWords": 1239,
+        "idioms": 10,
+        "literaryWords": 781,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 108,
+          "N3": 255,
+          "N2": 98,
+          "N1": 176,
+          "other": 15
+        }
+      }
+    },
+    {
+      "id": "mt-226",
+      "ep": 226,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百八話「パックスの元へ」",
+      "stats": {
+        "chars": 9387,
+        "paragraphs": 454,
+        "uniqueKanji": 617,
+        "uniqueWords": 1109,
+        "idioms": 7,
+        "literaryWords": 640,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 99,
+          "N3": 212,
+          "N2": 94,
+          "N1": 131,
+          "other": 23
+        }
+      }
+    },
+    {
+      "id": "mt-227",
+      "ep": 227,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百九話「誰もがみんな空回り」",
+      "stats": {
+        "chars": 11856,
+        "paragraphs": 649,
+        "uniqueKanji": 680,
+        "uniqueWords": 1240,
+        "idioms": 12,
+        "literaryWords": 838,
+        "kanjiByJlpt": {
+          "N5": 55,
+          "N4": 103,
+          "N3": 232,
+          "N2": 98,
+          "N1": 153,
+          "other": 39
+        }
+      }
+    },
+    {
+      "id": "mt-228",
+      "ep": 228,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百十話「戦後」",
+      "stats": {
+        "chars": 10643,
+        "paragraphs": 493,
+        "uniqueKanji": 617,
+        "uniqueWords": 1134,
+        "idioms": 9,
+        "literaryWords": 703,
+        "kanjiByJlpt": {
+          "N5": 55,
+          "N4": 105,
+          "N3": 221,
+          "N2": 79,
+          "N1": 132,
+          "other": 25
+        }
+      }
+    },
+    {
+      "id": "mt-229",
+      "ep": 229,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百十一話「ザノバの選んだ道」",
+      "stats": {
+        "chars": 9830,
+        "paragraphs": 438,
+        "uniqueKanji": 547,
+        "uniqueWords": 983,
+        "idioms": 7,
+        "literaryWords": 631,
+        "kanjiByJlpt": {
+          "N5": 48,
+          "N4": 100,
+          "N3": 205,
+          "N2": 67,
+          "N1": 116,
+          "other": 11
+        }
+      }
+    },
+    {
+      "id": "mt-230",
+      "ep": 230,
+      "arcId": "wn20-zanoba",
+      "arcLabel": "Том 20 (WN) · Арка Занобы (Сироне)",
+      "title": "第二百十二話「喜んでいいんだ」",
+      "stats": {
+        "chars": 7078,
+        "paragraphs": 367,
+        "uniqueKanji": 477,
+        "uniqueWords": 869,
+        "idioms": 6,
+        "literaryWords": 427,
+        "kanjiByJlpt": {
+          "N5": 46,
+          "N4": 93,
+          "N3": 165,
+          "N2": 67,
+          "N1": 94,
+          "other": 12
+        }
+      }
+    },
+    {
+      "id": "mt-231",
+      "ep": 231,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十三話「今後の方向性とクリフの悩み」",
+      "stats": {
+        "chars": 11302,
+        "paragraphs": 472,
+        "uniqueKanji": 664,
+        "uniqueWords": 1255,
+        "idioms": 11,
+        "literaryWords": 742,
+        "kanjiByJlpt": {
+          "N5": 60,
+          "N4": 118,
+          "N3": 232,
+          "N2": 98,
+          "N1": 139,
+          "other": 17
+        }
+      }
+    },
+    {
+      "id": "mt-232",
+      "ep": 232,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十四話「クリフとザノバの卒業式」",
+      "stats": {
+        "chars": 9094,
+        "paragraphs": 408,
+        "uniqueKanji": 570,
+        "uniqueWords": 995,
+        "idioms": 8,
+        "literaryWords": 575,
+        "kanjiByJlpt": {
+          "N5": 55,
+          "N4": 106,
+          "N3": 200,
+          "N2": 78,
+          "N1": 117,
+          "other": 14
+        }
+      }
+    },
+    {
+      "id": "mt-233",
+      "ep": 233,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "間話　「田舎者、都会へ行く」",
+      "stats": {
+        "chars": 11124,
+        "paragraphs": 413,
+        "uniqueKanji": 673,
+        "uniqueWords": 1197,
+        "idioms": 4,
+        "literaryWords": 605,
+        "kanjiByJlpt": {
+          "N5": 60,
+          "N4": 117,
+          "N3": 221,
+          "N2": 95,
+          "N1": 155,
+          "other": 25
+        }
+      }
+    },
+    {
+      "id": "mt-234",
+      "ep": 234,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "間話「成人式」",
+      "stats": {
+        "chars": 10212,
+        "paragraphs": 399,
+        "uniqueKanji": 590,
+        "uniqueWords": 1110,
+        "idioms": 11,
+        "literaryWords": 603,
+        "kanjiByJlpt": {
+          "N5": 56,
+          "N4": 110,
+          "N3": 219,
+          "N2": 73,
+          "N1": 118,
+          "other": 14
+        }
+      }
+    },
+    {
+      "id": "mt-235",
+      "ep": 235,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十五話「成果とこれから」",
+      "stats": {
+        "chars": 12557,
+        "paragraphs": 494,
+        "uniqueKanji": 699,
+        "uniqueWords": 1336,
+        "idioms": 10,
+        "literaryWords": 707,
+        "kanjiByJlpt": {
+          "N5": 62,
+          "N4": 115,
+          "N3": 259,
+          "N2": 95,
+          "N1": 154,
+          "other": 14
+        }
+      }
+    },
+    {
+      "id": "mt-236",
+      "ep": 236,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十六話「そしてミリシオンへ……」",
+      "stats": {
+        "chars": 7271,
+        "paragraphs": 295,
+        "uniqueKanji": 550,
+        "uniqueWords": 911,
+        "idioms": 5,
+        "literaryWords": 459,
+        "kanjiByJlpt": {
+          "N5": 53,
+          "N4": 95,
+          "N3": 205,
+          "N2": 82,
+          "N1": 101,
+          "other": 14
+        }
+      }
+    },
+    {
+      "id": "mt-237",
+      "ep": 237,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十七話「クリフ、故郷に帰る」",
+      "stats": {
+        "chars": 9393,
+        "paragraphs": 370,
+        "uniqueKanji": 647,
+        "uniqueWords": 1144,
+        "idioms": 4,
+        "literaryWords": 635,
+        "kanjiByJlpt": {
+          "N5": 65,
+          "N4": 119,
+          "N3": 224,
+          "N2": 102,
+          "N1": 122,
+          "other": 15
+        }
+      }
+    },
+    {
+      "id": "mt-238",
+      "ep": 238,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十八話「ラトレイア家」",
+      "stats": {
+        "chars": 10771,
+        "paragraphs": 471,
+        "uniqueKanji": 625,
+        "uniqueWords": 1152,
+        "idioms": 13,
+        "literaryWords": 665,
+        "kanjiByJlpt": {
+          "N5": 55,
+          "N4": 109,
+          "N3": 201,
+          "N2": 80,
+          "N1": 163,
+          "other": 17
+        }
+      }
+    },
+    {
+      "id": "mt-239",
+      "ep": 239,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百十九話「ミリス教団本部」",
+      "stats": {
+        "chars": 15005,
+        "paragraphs": 648,
+        "uniqueKanji": 766,
+        "uniqueWords": 1449,
+        "idioms": 19,
+        "literaryWords": 1037,
+        "kanjiByJlpt": {
+          "N5": 60,
+          "N4": 114,
+          "N3": 260,
+          "N2": 125,
+          "N1": 173,
+          "other": 34
+        }
+      }
+    },
+    {
+      "id": "mt-240",
+      "ep": 240,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十話「教皇と、そして……」",
+      "stats": {
+        "chars": 9123,
+        "paragraphs": 403,
+        "uniqueKanji": 590,
+        "uniqueWords": 1045,
+        "idioms": 2,
+        "literaryWords": 579,
+        "kanjiByJlpt": {
+          "N5": 55,
+          "N4": 106,
+          "N3": 202,
+          "N2": 73,
+          "N1": 133,
+          "other": 21
+        }
+      }
+    },
+    {
+      "id": "mt-241",
+      "ep": 241,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十一話「しらばっくれる」",
+      "stats": {
+        "chars": 12099,
+        "paragraphs": 535,
+        "uniqueKanji": 656,
+        "uniqueWords": 1250,
+        "idioms": 8,
+        "literaryWords": 807,
+        "kanjiByJlpt": {
+          "N5": 59,
+          "N4": 103,
+          "N3": 225,
+          "N2": 95,
+          "N1": 144,
+          "other": 30
+        }
+      }
+    },
+    {
+      "id": "mt-242",
+      "ep": 242,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十二話「詰め将棋」",
+      "stats": {
+        "chars": 13604,
+        "paragraphs": 546,
+        "uniqueKanji": 721,
+        "uniqueWords": 1345,
+        "idioms": 14,
+        "literaryWords": 813,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 109,
+          "N3": 250,
+          "N2": 88,
+          "N1": 185,
+          "other": 31
+        }
+      }
+    },
+    {
+      "id": "mt-243",
+      "ep": 243,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十三話「ひっくり返して玉を拾う」",
+      "stats": {
+        "chars": 11689,
+        "paragraphs": 591,
+        "uniqueKanji": 699,
+        "uniqueWords": 1286,
+        "idioms": 4,
+        "literaryWords": 730,
+        "kanjiByJlpt": {
+          "N5": 59,
+          "N4": 101,
+          "N3": 238,
+          "N2": 108,
+          "N1": 166,
+          "other": 27
+        }
+      }
+    },
+    {
+      "id": "mt-244",
+      "ep": 244,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十四話「強気交渉」",
+      "stats": {
+        "chars": 12189,
+        "paragraphs": 549,
+        "uniqueKanji": 706,
+        "uniqueWords": 1295,
+        "idioms": 9,
+        "literaryWords": 769,
+        "kanjiByJlpt": {
+          "N5": 61,
+          "N4": 107,
+          "N3": 238,
+          "N2": 90,
+          "N1": 181,
+          "other": 29
+        }
+      }
+    },
+    {
+      "id": "mt-245",
+      "ep": 245,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十五話「何を迷う事があるのか」",
+      "stats": {
+        "chars": 14930,
+        "paragraphs": 644,
+        "uniqueKanji": 723,
+        "uniqueWords": 1385,
+        "idioms": 17,
+        "literaryWords": 928,
+        "kanjiByJlpt": {
+          "N5": 52,
+          "N4": 105,
+          "N3": 254,
+          "N2": 92,
+          "N1": 183,
+          "other": 37
+        }
+      }
+    },
+    {
+      "id": "mt-246",
+      "ep": 246,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十六話「家のため、娘のため」",
+      "stats": {
+        "chars": 12669,
+        "paragraphs": 550,
+        "uniqueKanji": 670,
+        "uniqueWords": 1222,
+        "idioms": 17,
+        "literaryWords": 636,
+        "kanjiByJlpt": {
+          "N5": 51,
+          "N4": 105,
+          "N3": 245,
+          "N2": 82,
+          "N1": 161,
+          "other": 26
+        }
+      }
+    },
+    {
+      "id": "mt-247",
+      "ep": 247,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十七話「恩のため」",
+      "stats": {
+        "chars": 13635,
+        "paragraphs": 592,
+        "uniqueKanji": 716,
+        "uniqueWords": 1313,
+        "idioms": 11,
+        "literaryWords": 821,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 110,
+          "N3": 246,
+          "N2": 106,
+          "N1": 164,
+          "other": 32
+        }
+      }
+    },
+    {
+      "id": "mt-248",
+      "ep": 248,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "第二百二十八話「裏切り者に逃げられて」",
+      "stats": {
+        "chars": 8556,
+        "paragraphs": 366,
+        "uniqueKanji": 579,
+        "uniqueWords": 991,
+        "idioms": 6,
+        "literaryWords": 511,
+        "kanjiByJlpt": {
+          "N5": 58,
+          "N4": 95,
+          "N3": 205,
+          "N2": 85,
+          "N1": 119,
+          "other": 17
+        }
+      }
+    },
+    {
+      "id": "mt-249",
+      "ep": 249,
+      "arcId": "ln20-millis",
+      "arcLabel": "Том 20 (LN) / WN 21 · Арка Милиса и Клиффа",
+      "title": "間話「狂犬と神の子」",
+      "stats": {
+        "chars": 7402,
+        "paragraphs": 326,
+        "uniqueKanji": 491,
+        "uniqueWords": 840,
+        "idioms": 8,
+        "literaryWords": 446,
+        "kanjiByJlpt": {
+          "N5": 47,
+          "N4": 85,
+          "N3": 171,
+          "N2": 73,
+          "N1": 101,
+          "other": 14
+        }
+      }
+    }
+  ]
+}

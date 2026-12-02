@@ -1,0 +1,201 @@
+// IndexedDB storage for user progress, word/kanji mastery, imported books, settings & AI cache
+
+const DB_NAME = 'mushoku_jp_reader_v1';
+const DB_VER = 1;
+
+let dbPromise = null;
+
+function openDb() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VER);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('kv')) db.createObjectStore('kv');
+      if (!db.objectStoreNames.contains('wordState')) db.createObjectStore('wordState', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('kanjiState')) db.createObjectStore('kanjiState', { keyPath: 'ch' });
+      if (!db.objectStoreNames.contains('books')) db.createObjectStore('books', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('chapters')) db.createObjectStore('chapters', { keyPath: 'id' });
+      if (!db.objectStoreNames.contains('aiCache')) db.createObjectStore('aiCache', { keyPath: 'key' });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return dbPromise;
+}
+
+async function txGet(storeName, key) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).get(key);
+    req.onsuccess = () => resolve(req.result ?? null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function txGetAll(storeName) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readonly');
+    const req = tx.objectStore(storeName).getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function txPut(storeName, val, key) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    const store = tx.objectStore(storeName);
+    if (key !== undefined) store.put(val, key);
+    else store.put(val);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+async function txDelete(storeName, key) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(storeName, 'readwrite');
+    tx.objectStore(storeName).delete(key);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export const DEFAULT_SETTINGS = {
+  theme: 'night',
+  font: 'serif',
+  fontSize: 19,
+  furiganaMode: 'smart', // 'smart' | 'all' | 'off'
+  furiganaThreshold: 5, // hide <= threshold (5=N5, 4=N5+N4, 3=N5..N3, 0=none)
+  showRareAlways: true,
+  hlIdioms: true,
+  hlLiterary: true,
+  hlLearning: true,
+  lastChapterId: 'mt-218',
+  llmProvider: 'gemini',
+  llmKey: '',
+  llmModel: 'gemini-2.5-flash',
+  llmEndpoint: 'https://api.openai.com/v1/chat/completions'
+};
+
+export async function loadSettings() {
+  const saved = await txGet('kv', 'settings');
+  return { ...DEFAULT_SETTINGS, ...(saved || {}) };
+}
+
+export async function saveSettings(settings) {
+  return txPut('kv', settings, 'settings');
+}
+
+export async function getScrollMap() {
+  return (await txGet('kv', 'scrollMap')) || {};
+}
+
+export async function saveScrollPosition(chapterId, paraIdx, progressPct) {
+  const map = await getScrollMap();
+  map[chapterId] = { paraIdx, progressPct, updatedAt: Date.now() };
+  return txPut('kv', map, 'scrollMap');
+}
+
+export async function getAllWordStates() {
+  const rows = await txGetAll('wordState');
+  const map = new Map();
+  for (const r of rows) map.set(r.id, r);
+  return map;
+}
+
+export async function setWordState(id, status, meta = {}) {
+  if (!status || status === 'unknown') {
+    await txDelete('wordState', id);
+    return null;
+  }
+  const rec = { id, status, ...meta, updatedAt: Date.now() };
+  await txPut('wordState', rec);
+  return rec;
+}
+
+export async function getAllKanjiStates() {
+  const rows = await txGetAll('kanjiState');
+  const map = new Map();
+  for (const r of rows) map.set(r.ch, r);
+  return map;
+}
+
+export async function setKanjiState(ch, status) {
+  if (!status || status === 'unknown') {
+    await txDelete('kanjiState', ch);
+    return null;
+  }
+  const rec = { ch, status, updatedAt: Date.now() };
+  await txPut('kanjiState', rec);
+  return rec;
+}
+
+export async function saveImportedBook(bookMeta, chaptersList) {
+  await txPut('books', bookMeta);
+  for (const ch of chaptersList) {
+    await txPut('chapters', ch);
+  }
+}
+
+export async function getImportedBooks() {
+  return txGetAll('books');
+}
+
+export async function getImportedChapter(chapterId) {
+  return txGet('chapters', chapterId);
+}
+
+export async function deleteImportedBook(bookId) {
+  const book = await txGet('books', bookId);
+  if (book && Array.isArray(book.chapters)) {
+    for (const ch of book.chapters) {
+      await txDelete('chapters', ch.id);
+    }
+  }
+  await txDelete('books', bookId);
+}
+
+export async function getAiCached(key) {
+  return txGet('aiCache', key);
+}
+
+export async function setAiCached(key, text) {
+  return txPut('aiCache', { key, text, updatedAt: Date.now() });
+}
+
+export async function exportFullBackup() {
+  const [settings, scrollMap, wordStates, kanjiStates, books, chapters] = await Promise.all([
+    loadSettings(),
+    getScrollMap(),
+    txGetAll('wordState'),
+    txGetAll('kanjiState'),
+    txGetAll('books'),
+    txGetAll('chapters')
+  ]);
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    settings,
+    scrollMap,
+    wordStates,
+    kanjiStates,
+    books,
+    chapters
+  };
+}
+
+export async function importFullBackup(data) {
+  if (!data || data.version !== 1) throw new Error('Неверный формат резервной копии');
+  if (data.settings) await saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+  if (data.scrollMap) await txPut('kv', data.scrollMap, 'scrollMap');
+  for (const w of data.wordStates || []) await txPut('wordState', w);
+  for (const k of data.kanjiStates || []) await txPut('kanjiState', k);
+  for (const b of data.books || []) await txPut('books', b);
+  for (const c of data.chapters || []) await txPut('chapters', c);
+}
