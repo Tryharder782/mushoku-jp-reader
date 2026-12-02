@@ -467,8 +467,9 @@ async function inspectToken(pIdx, tIdx, spanEl) {
   }
 
   // 3. Word Header & Meanings
-  const dispKanji = entry?.k?.[0] || tok.b || tok.s;
-  const dispRead = entry?.r || tok.r || '';
+  const isKanaGrammarToken = !hasKanji(tok.s) && entry && ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'].includes(entry.pos);
+  const dispKanji = isKanaGrammarToken ? tok.s : (entry?.k?.[0] || tok.b || tok.s);
+  const dispRead = isKanaGrammarToken ? '' : (entry?.r || tok.r || '');
   const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
   const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
 
@@ -512,9 +513,13 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     </div>
   `;
 
-  // 5. Kanji Breakdown (if word or idiom contains kanji)
-  const kanjiSource = hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || ''));
-  const readSource = hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || ''));
+  // 5. Kanji Breakdown (if word or idiom contains kanji, never for kana-only grammar tokens)
+  const kanjiSource = isKanaGrammarToken
+    ? (idiom?.expr || '')
+    : (hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || '')));
+  const readSource = isKanaGrammarToken
+    ? (idiom?.reading || '')
+    : (hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || '')));
   html += buildKanjiBreakdownHtml(kanjiSource, readSource);
 
   // 6. Context Sentence + Optional AI Analysis

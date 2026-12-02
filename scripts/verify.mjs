@@ -148,13 +148,34 @@ async function main() {
       assert(e.reg !== 'literary' && e.reg !== 'archaic', `Token ${tok.s} must not be classified as ${e.reg}`);
       assert(e.ru && e.ru.length > 0, `Token ${tok.s} must have Russian gloss`);
     }
+    if (['は', 'が', 'で', 'を', 'に', 'の', 'と', 'も', 'か'].includes(tok.s) && tok.d) {
+      const e = dictById.get(tok.d);
+      assert(!e.k || e.k.length === 0, `Particle token ${tok.s} must not resolve to kanji entry ${e.k?.[0]}`);
+      const allowedPos = tok.s === 'で' ? ['prt', 'aux-v', 'conj'] : (tok.s === 'の' ? ['prt', 'n'] : ['prt']);
+      assert(allowedPos.includes(e.pos), `Particle token ${tok.s} must have valid grammar pos, got ${e.pos}`);
+    }
   }
+
+  // Exact regression check for P2: "そこでは..." (reported mobile screenshot bug)
+  const p2Tokens = ch218.paragraphs[2].t;
+  const p2Wa = p2Tokens.find((t) => t.s === 'は');
+  assert(p2Wa && p2Wa.d, 'Expected は in そこでは');
+  const p2WaEntry = dictById.get(p2Wa.d);
+  assert(!p2WaEntry.k || p2WaEntry.k.length === 0, 'は in そこでは must be kana-only');
+  assert.equal(p2WaEntry.pos, 'prt', 'は in そこでは must be prt');
+
+  const corruptedKanjiPrts = dictEntries.filter((e) => e.k?.length > 0 && e.pos === 'prt' && (e.ru?.[0] || '').includes('частица'));
+  assert.equal(corruptedKanjiPrts.length, 0, `Found corrupted kanji entries tagged as prt: ${corruptedKanjiPrts.map((x) => x.k[0]).join(', ')}`);
+
+  const toothEntry = dictEntries.find((e) => e.k?.includes('歯') && e.r === 'は');
+  assert(toothEntry && toothEntry.pos === 'n' && toothEntry.ru.some((x) => x.includes('зуб')), 'Expected 歯[は] to be noun meaning зуб');
 
   for (const [kch, kinfo] of Object.entries(kanjiPayload.kanji)) {
     for (const m of kinfo.ru || []) {
       const openC = (m.match(/\(/g) || []).length;
       const closeC = (m.match(/\)/g) || []).length;
       assert.equal(openC, closeC, `Unbalanced parens in kanji ${kch} RU gloss: ${m}`);
+      assert(!m.includes('{') && !m.includes('}'), `Warodai braces leaked in kanji ${kch} RU gloss: ${m}`);
     }
   }
   assert(kanjiPayload.kanji['棟'].ru.length > 0, 'Expected Russian gloss on kanji 棟');

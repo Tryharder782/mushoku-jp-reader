@@ -191,7 +191,7 @@ function cleanRuGloss(text) {
 }
 
 function cleanKanjiSingleRuMeaning(raw) {
-  let s = raw.replace(/^\d+\)\s*/, '').trim();
+  let s = raw.replace(/^\d+\)\s*/, '').replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
   const withoutParens = s.replace(/\s*\([^)]*\)/g, '').trim();
   if (withoutParens.length >= 2) s = withoutParens;
   let depth = 0;
@@ -227,12 +227,17 @@ async function main() {
   const radicalsRu = readJson(path.join(SOURCES, 'radicals-ru.json'));
   const enRuGloss = readJson(path.join(SOURCES, 'kanji-gloss-en-ru.json'));
   const ruOverrides = readJson(path.join(SOURCES, 'ru-core-overrides.json'));
-  const overrideBySurfRead = new Map();
-  const overrideBySurf = new Map();
+  const kanjiOverrideMap = new Map();
+  const kanaOverrideMap = new Map();
   for (const ov of ruOverrides) {
-    overrideBySurfRead.set(`${ov.surface}|${ov.reading}`, ov);
-    if (!overrideBySurf.has(ov.surface)) overrideBySurf.set(ov.surface, []);
-    overrideBySurf.get(ov.surface).push(ov);
+    const rHira = katakanaToHiragana(ov.reading);
+    if (hasKanji(ov.surface)) {
+      const key = `${ov.surface}|${rHira}`;
+      if (!kanjiOverrideMap.has(key)) kanjiOverrideMap.set(key, []);
+      kanjiOverrideMap.get(key).push(ov);
+    } else {
+      kanaOverrideMap.set(`${rHira}|${ov.pos || 'prt'}`, ov);
+    }
   }
 
   // OpenJLPT mappings
@@ -457,9 +462,20 @@ async function main() {
     let simplifiedPos = simplifyPos(posAll);
     let reg = classifyRegister(primaryMisc, primaryField, isCommon, jlpt, hasRareK, hasRareR, [simplifiedPos, ...posAll]);
 
-    // Check Russian core overrides by (kanji/kana, reading)
-    const ov = overrideBySurfRead.get(`${kanjiForms[0] || kanaForms[0]}|${kanaForms[0]}`)
-      || overrideBySurfRead.get(`${kanaForms[0]}|${kanaForms[0]}`);
+    // Match Russian overrides strictly: kanji entries only match kanji overrides; kana-only entries only match kana overrides with compatible POS
+    const primaryReadHira = katakanaToHiragana(kanaForms[0]);
+    let ov = null;
+    if (kanjiForms.length > 0) {
+      for (const kf of kanjiForms) {
+        const cands = kanjiOverrideMap.get(`${kf}|${primaryReadHira}`);
+        if (cands) {
+          ov = cands.find((c) => !c.pos || c.pos === simplifiedPos || (c.pos === 'n' && simplifiedPos === 'vs')) || null;
+          if (ov) break;
+        }
+      }
+    } else {
+      ov = kanaOverrideMap.get(`${primaryReadHira}|${simplifiedPos}`) || null;
+    }
     if (ov) {
       ruGlosses.splice(0, ruGlosses.length, ...ov.ru);
       reg = ov.reg || reg;
@@ -494,12 +510,17 @@ async function main() {
     for (const rf of entry.ra || []) indexSurface(rf);
   }
 
-  // Insert any Russian override entries missing from dictEntries (e.g. 研究棟, 研究室, 三人, 六人, 七人)
+  // Insert any Russian override entries missing from dictEntries (e.g. kana particles like は/が/を/に/で, 研究棟, 三人)
   let ovCounter = 1;
   for (const ov of ruOverrides) {
-    const existing = (bySurface.get(ov.surface) || []).find(
-      (e) => katakanaToHiragana(e.r) === katakanaToHiragana(ov.reading) && e.pos === ov.pos
-    );
+    const ovHasKanji = hasKanji(ov.surface);
+    const ovReadHira = katakanaToHiragana(ov.reading);
+    const existing = (bySurface.get(ov.surface) || []).find((e) => {
+      if (katakanaToHiragana(e.r) !== ovReadHira) return false;
+      if (ov.pos && e.pos !== ov.pos) return false;
+      if (ovHasKanji) return (e.k || []).includes(ov.surface);
+      return !e.k || e.k.length === 0;
+    });
     if (existing) {
       if (!existing.ru || !existing.ru.length) existing.ru = [...ov.ru];
       existing.reg = ov.reg || existing.reg;
@@ -510,7 +531,7 @@ async function main() {
     }
     const newEntry = {
       id: `ov-${ovCounter++}`,
-      k: hasKanji(ov.surface) ? [ov.surface] : [],
+      k: ovHasKanji ? [ov.surface] : [],
       r: ov.reading,
       pos: ov.pos || 'n',
       reg: ov.reg || 'daily',
@@ -754,7 +775,16 @@ async function main() {
       }
     }
     if (e.c) sc += 12;
-    if (hasKanji(cand) && (e.k || []).includes(cand)) sc += 12;
+    if (hasKanji(cand)) {
+      if ((e.k || []).includes(cand)) sc += 12;
+    } else {
+      const isKanaEntry = !e.k || e.k.length === 0;
+      if (strictGrammar || posHint === '感動詞' || posHint === '連体詞' || posDetail1 === '非自立') {
+        sc += isKanaEntry ? 30 : -30;
+      } else {
+        sc += isKanaEntry ? 10 : 0;
+      }
+    }
     if (e.j) sc += e.j * 2;
     return sc;
   };
