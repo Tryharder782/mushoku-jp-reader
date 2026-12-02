@@ -24,6 +24,7 @@ import {
   hasKanji,
   katakanaToHiragana,
   alignWordReading,
+  buildRubySegments,
   REGISTER_META
 } from './jp-analyzer.js';
 
@@ -80,10 +81,12 @@ function applyThemeAndTypography() {
   $$('[data-set-threshold]').forEach((b) => b.classList.toggle('active', Number(b.dataset.setThreshold) === Number(settings.furiganaThreshold)));
   $('#pop-font-size').value = settings.fontSize || 19;
   $('#pop-size-val').textContent = `${settings.fontSize || 19}px`;
+  $('#chk-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
   $('#chk-hl-idioms').checked = !!settings.hlIdioms;
   $('#chk-hl-literary').checked = !!settings.hlLiterary;
   $('#chk-hl-learning').checked = !!settings.hlLearning;
   $('#set-threshold').value = String(settings.furiganaThreshold);
+  $('#set-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
   $('#set-show-rare-always').checked = !!settings.showRareAlways;
 }
 
@@ -122,6 +125,74 @@ function shouldShowFurigana(tok, entry, wState) {
   return minJlpt < thr; // e.g. thr=5 (hide N5): N4(4)<5 -> show! N5(5)<5 false -> hide!
 }
 
+function buildKanjiMeaningHint(surface) {
+  const kChars = extractKanjiChars(surface);
+  const parts = [];
+  for (const ch of kChars) {
+    const k = dict.getKanji(ch);
+    if (k?.ru?.length) parts.push(`${ch} (${k.ru[0]})`);
+  }
+  return parts.length ? `По смыслу кандзи: ${parts.join(' + ')}` : '';
+}
+
+function renderWordGlossesHtml(entry, surface) {
+  if (!entry) return '';
+  if (entry.ru && entry.ru.length) {
+    return `<ul class="gloss-list">${entry.ru.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>`;
+  }
+  const hint = buildKanjiMeaningHint(entry.k?.[0] || surface);
+  const enList = entry.en || [];
+  return `
+    ${hint ? `<div class="advice-line" style="color:var(--text);font-size:14px;margin:8px 0;">${esc(hint)}</div>` : ''}
+    ${enList.length ? `
+      <details class="kanji-all-readings" style="margin:6px 0 10px;">
+        <summary>Нет в рус. словаре — показать англ. справку</summary>
+        <ul class="gloss-list" style="margin-top:6px;">${enList.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>
+      </details>
+    ` : ''}
+  `;
+}
+
+function renderTokenContent(span, tok, entry, wState, seenInChapter) {
+  const showBase = shouldShowFurigana(tok, entry, wState);
+  if (!showBase || !tok.r) {
+    span.textContent = tok.s;
+    return;
+  }
+
+  const dedupActive = settings.furiganaMode === 'smart' && settings.hideRepeatedFurigana !== false;
+  const segs = buildRubySegments(tok.s, tok.r, dict.kanjiMap);
+  const frag = document.createDocumentFragment();
+  let renderedAnyRuby = false;
+
+  for (const seg of segs) {
+    if (!seg.rt) {
+      frag.appendChild(document.createTextNode(seg.text));
+      continue;
+    }
+    const key = `${seg.text}:${seg.rt}`;
+    if (dedupActive && seenInChapter && seenInChapter.has(key)) {
+      frag.appendChild(document.createTextNode(seg.text));
+      continue;
+    }
+    if (seenInChapter) seenInChapter.add(key);
+    const ruby = document.createElement('ruby');
+    ruby.appendChild(document.createTextNode(seg.text));
+    const rt = document.createElement('rt');
+    rt.textContent = seg.rt;
+    ruby.appendChild(rt);
+    frag.appendChild(ruby);
+    renderedAnyRuby = true;
+  }
+
+  if (!renderedAnyRuby) {
+    span.textContent = tok.s;
+  } else {
+    span.textContent = '';
+    span.appendChild(frag);
+  }
+}
+
 function renderChapter(chapter) {
   currentChapter = chapter;
   settings.lastChapterId = chapter.id;
@@ -145,6 +216,7 @@ function renderChapter(chapter) {
   const container = $('#reader-content');
   container.innerHTML = '';
   const frag = document.createDocumentFragment();
+  const seenInChapter = new Set();
 
   chapter.paragraphs.forEach((para, pIdx) => {
     const pEl = document.createElement('p');
@@ -175,17 +247,7 @@ function renderChapter(chapter) {
       if (wState?.status === 'learning') span.classList.add('is-learning');
       if (wState?.status === 'known') span.classList.add('is-known');
 
-      if (tok.r && shouldShowFurigana(tok, entry, wState)) {
-        const ruby = document.createElement('ruby');
-        ruby.appendChild(document.createTextNode(tok.s));
-        const rt = document.createElement('rt');
-        rt.textContent = tok.r;
-        ruby.appendChild(rt);
-        span.appendChild(ruby);
-      } else {
-        span.textContent = tok.s;
-      }
-
+      renderTokenContent(span, tok, entry, wState, seenInChapter);
       pEl.appendChild(span);
     }
 
@@ -238,6 +300,7 @@ function renderChapterFooterNav(chapter) {
 function refreshReaderFuriganaAndClasses() {
   if (!currentChapter) return;
   const spans = $$('#reader-content .tok');
+  const seenInChapter = new Set();
   for (const span of spans) {
     const pIdx = Number(span.dataset.pIdx);
     const tIdx = Number(span.dataset.tIdx);
@@ -250,13 +313,7 @@ function refreshReaderFuriganaAndClasses() {
     span.classList.toggle('is-learning', wState?.status === 'learning');
     span.classList.toggle('is-known', wState?.status === 'known');
 
-    const showRb = shouldShowFurigana(tok, entry, wState);
-    const hasRubyDom = !!span.querySelector('ruby');
-    if (showRb && !hasRubyDom && tok.r) {
-      span.innerHTML = `<ruby>${esc(tok.s)}<rt>${esc(tok.r)}</rt></ruby>`;
-    } else if (!showRb && hasRubyDom) {
-      span.textContent = tok.s;
-    }
+    renderTokenContent(span, tok, entry, wState, seenInChapter);
   }
 }
 
@@ -336,7 +393,7 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
           ${k.on?.length ? `<div style="margin-top:6px;"><strong>Онъёми:</strong> ${fmtReadings(k.on)}</div>` : ''}
           ${k.kun?.length ? `<div style="margin-top:6px;"><strong>Кунъёми:</strong> ${fmtReadings(k.kun)}</div>` : ''}
           ${k.nan?.length ? `<div style="margin-top:6px;"><strong>Именные (нанори):</strong> ${k.nan.map((x) => `<span class="reading-chip">${esc(x)}</span>`).join('')}</div>` : ''}
-          ${k.en?.length ? `<div class="muted-sm" style="margin-top:6px;">EN: ${esc(k.en.join(', '))}</div>` : ''}
+          ${!k.ru?.length && k.en?.length ? `<div class="muted-sm" style="margin-top:6px;">EN: ${esc(k.en.join(', '))}</div>` : ''}
         </details>
       </div>
     `;
@@ -436,10 +493,12 @@ async function inspectToken(pIdx, tIdx, spanEl) {
   `;
 
   if (entry) {
-    const glosses = entry.ru?.length ? entry.ru : (entry.en || []).map((x) => `(EN) ${x}`);
-    html += `<ul class="gloss-list">${glosses.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>`;
+    html += renderWordGlossesHtml(entry, dispKanji);
   } else if (!gl && !idiom) {
-    html += `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
+    const hint = buildKanjiMeaningHint(tok.s);
+    html += hint
+      ? `<p style="font-size:14px;margin:8px 0;">${esc(hint)}</p>`
+      : `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
   }
 
   // 4. Mastery Strip
@@ -545,7 +604,7 @@ function inspectDictionaryEntry(entry) {
   const wKey = entry.id;
   const stCur = wordStates.get(wKey)?.status || 'unknown';
   const surf = entry.k?.[0] || entry.r;
-  const glosses = entry.ru?.length ? entry.ru : (entry.en || []);
+  const glosses = entry.ru?.length ? entry.ru : [];
 
   body.innerHTML = `
     <div class="insp-word-surf">${esc(surf)}</div>
@@ -556,7 +615,7 @@ function inspectDictionaryEntry(entry) {
       <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
     </div>
     <div class="advice-line">${esc(regMeta.advice)}</div>
-    <ul class="gloss-list">${glosses.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>
+    ${renderWordGlossesHtml(entry, surf)}
     <div class="mastery-strip">
       <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Не знаю</button>
       <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">Учу</button>
@@ -687,7 +746,7 @@ function renderStudyView() {
     let html = '';
     if (hits.idioms.length) {
       html += `<div class="kanji-section-title">Идиомы (慣用句)</div>`;
-      html += hits.idioms.map((idm) => `
+      html += hits.idioms.filter((idm) => idm.meaning_ru).map((idm) => `
         <div class="study-item" style="border-color:var(--idiom);">
           <strong>${esc(idm.expr)}</strong> <span class="muted-sm">(${esc(idm.reading)})</span>
           <div style="margin-top:4px;font-size:14px;">${esc(idm.meaning_ru)}</div>
@@ -698,7 +757,7 @@ function renderStudyView() {
       html += `<div class="kanji-section-title">Кандзи</div>`;
       html += hits.kanji.slice(0, 8).map((k) => `
         <div class="study-item" data-inspect-kanji="${esc(k.ch)}">
-          <strong style="font-size:20px;color:var(--accent);">${esc(k.ch)}</strong> — ${esc((k.ru || k.en || []).join(', '))}
+          <strong style="font-size:20px;color:var(--accent);">${esc(k.ch)}</strong> — ${esc((k.ru?.length ? k.ru : (k.en || [])).join(', '))}
           <span class="badge" style="margin-left:6px;">${k.j ? `N${k.j}` : 'Вне JLPT'}</span>
         </div>
       `).join('');
@@ -707,14 +766,15 @@ function renderStudyView() {
       html += `<div class="kanji-section-title">Слова</div>`;
       html += hits.words.map((w) => {
         const reg = REGISTER_META[w.reg] || REGISTER_META.daily;
-        const g = w.ru?.length ? w.ru.join('; ') : (w.en || []).join('; ');
+        const surf = w.k?.[0] || w.r;
+        const g = w.ru?.length ? w.ru.join('; ') : buildKanjiMeaningHint(surf);
         return `
           <div class="study-item" data-inspect-word="${esc(w.id)}">
-            <div><strong>${esc(w.k?.[0] || w.r)}</strong> <span class="muted-sm">${esc(w.k?.length ? w.r : '')}</span>
+            <div><strong>${esc(surf)}</strong> <span class="muted-sm">${esc(w.k?.length ? w.r : '')}</span>
               ${w.j ? `<span class="badge jlpt-${w.j}">N${w.j}</span>` : ''}
               <span class="badge reg-${esc(reg.color)}">${esc(reg.label)}</span>
             </div>
-            <div style="margin-top:4px;font-size:14px;">${esc(g)}</div>
+            <div style="margin-top:4px;font-size:14px;">${esc(g || 'Нажмите для разбора кандзи')}</div>
           </div>
         `;
       }).join('');
@@ -789,7 +849,7 @@ function renderStudyView() {
 
   if (studyTab === 'idioms') {
     const qLow = q.toLowerCase();
-    const list = dict.idiomsDb.filter((idm) => !q || idm.expr.includes(q) || (idm.meaning_ru || '').toLowerCase().includes(qLow)).slice(0, 60);
+    const list = dict.idiomsDb.filter((idm) => idm.meaning_ru && (!q || idm.expr.includes(q) || (idm.reading || '').includes(q) || idm.meaning_ru.toLowerCase().includes(qLow))).slice(0, 80);
     resBox.innerHTML = list.map((idm) => `
       <div class="study-item">
         <div style="display:flex;justify-content:space-between;gap:8px;">
@@ -920,6 +980,13 @@ function wireEvents() {
     applyThemeAndTypography();
   };
 
+  $('#chk-hide-repeat').onchange = (e) => {
+    settings.hideRepeatedFurigana = e.target.checked;
+    saveSettings(settings);
+    applyThemeAndTypography();
+    refreshReaderFuriganaAndClasses();
+  };
+
   for (const [id, key] of [['#chk-hl-idioms', 'hlIdioms'], ['#chk-hl-literary', 'hlLiterary'], ['#chk-hl-learning', 'hlLearning']]) {
     $(id).onchange = (e) => {
       settings[key] = e.target.checked;
@@ -1002,6 +1069,12 @@ function wireEvents() {
   // Settings view
   $('#set-threshold').onchange = (e) => {
     settings.furiganaThreshold = Number(e.target.value);
+    saveSettings(settings);
+    applyThemeAndTypography();
+    refreshReaderFuriganaAndClasses();
+  };
+  $('#set-hide-repeat').onchange = (e) => {
+    settings.hideRepeatedFurigana = e.target.checked;
     saveSettings(settings);
     applyThemeAndTypography();
     refreshReaderFuriganaAndClasses();

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-jp-reader-v1';
+const CACHE_NAME = 'mt-jp-reader-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -43,17 +43,33 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Cache-first for static data & shell, network fallback
+  // Heavy binary .gz dictionaries: cache-first (versioned via CACHE_NAME)
+  if (url.pathname.endsWith('.json.gz')) {
+    event.respondWith(
+      caches.match(req).then((cached) => {
+        if (cached) return cached;
+        return fetch(req).then((res) => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(req, clone));
+          }
+          return res;
+        });
+      })
+    );
+    return;
+  }
+
+  // App shell & chapter JSON: network-first with offline cache fallback so updates apply right away
   event.respondWith(
-    caches.match(req).then((cached) => {
-      if (cached) return cached;
-      return fetch(req).then((res) => {
+    fetch(req)
+      .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone));
         }
         return res;
-      });
-    })
+      })
+      .catch(() => caches.match(req))
   );
 });

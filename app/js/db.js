@@ -72,6 +72,7 @@ export const DEFAULT_SETTINGS = {
   fontSize: 19,
   furiganaMode: 'smart', // 'smart' | 'all' | 'off'
   furiganaThreshold: 5, // hide <= threshold (5=N5, 4=N5+N4, 3=N5..N3, 0=none)
+  hideRepeatedFurigana: true,
   showRareAlways: true,
   hlIdioms: true,
   hlLiterary: true,

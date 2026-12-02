@@ -333,14 +333,17 @@ export const REGISTER_META = {
   }
 };
 
+const GRAMMAR_POS = new Set(['prt', 'aux-v', 'aux', 'ctr', 'pn', 'conj', 'num', 'suf', 'pref', 'int']);
+
 /**
  * Classifies a JMdict entry's practical register for Russian N4-N3 learners.
  */
-export function classifyRegister(miscTags = [], fieldTags = [], isCommon = false, jlpt = 0, hasRareKanji = false, hasRareReading = false) {
+export function classifyRegister(miscTags = [], fieldTags = [], isCommon = false, jlpt = 0, hasRareKanji = false, hasRareReading = false, posList = []) {
   const misc = new Set(miscTags);
   const field = new Set(fieldTags);
+  const isGrammar = posList.some((p) => GRAMMAR_POS.has(p));
 
-  if (misc.has('arch') || misc.has('obs') || misc.has('rare') && !isCommon) {
+  if (!isCommon && jlpt < 3 && (misc.has('arch') || misc.has('obs') || (misc.has('rare') && !isGrammar))) {
     return 'archaic';
   }
   if (misc.has('hon') || misc.has('hum') || misc.has('pol')) {
@@ -348,6 +351,9 @@ export function classifyRegister(miscTags = [], fieldTags = [], isCommon = false
   }
   if (misc.has('col') || misc.has('sl') || misc.has('fam') || misc.has('chn') || misc.has('male') || misc.has('fem') || misc.has('vulg')) {
     return 'colloquial';
+  }
+  if (isGrammar) {
+    return 'daily';
   }
   if (misc.has('form') || misc.has('lit') || misc.has('poet') || (hasRareKanji && !isCommon) || (hasRareReading && !isCommon)) {
     return 'literary';
@@ -359,10 +365,123 @@ export function classifyRegister(miscTags = [], fieldTags = [], isCommon = false
     return 'daily';
   }
   if (misc.has('uk')) {
-    // Usually written in kana alone -> kanji version is literary/rare
     return isCommon ? 'daily' : 'literary';
   }
   return 'literary';
+}
+
+const KANJI_RUN_RE = /([\u4E00-\u9FFF\u3400-\u4DBF\u3005ヶ]+)/;
+
+function splitKanjiRuns(surface) {
+  const parts = surface.split(KANJI_RUN_RE).filter(Boolean);
+  return parts.map((p) => ({ text: p, isKanji: KANJI_RUN_RE.test(p) }));
+}
+
+function alignCoreToSegments(coreSurf, coreRead, kanjiMap) {
+  if (!coreSurf) return [];
+  if (!coreRead) return [{ text: coreSurf, rt: null }];
+  if (!hasKanji(coreSurf)) return [{ text: coreSurf, rt: null }];
+
+  const runs = splitKanjiRuns(coreSurf);
+  if (runs.length === 1 && runs[0].isKanji) {
+    const kChars = [...coreSurf];
+    if (kChars.length === 1) {
+      return [{ text: coreSurf, rt: coreRead }];
+    }
+    const aligned = alignWordReading(coreSurf, coreRead, kanjiMap);
+    if (
+      aligned.length === kChars.length &&
+      aligned.every((a) => a.matched && a.baseReading !== null && a.type !== 'составное') &&
+      aligned.map((a) => a.matched).join('') === coreRead
+    ) {
+      return aligned.map((a) => ({ text: a.char, rt: a.matched }));
+    }
+    return [{ text: coreSurf, rt: coreRead }];
+  }
+
+  // Has internal non-kanji anchor(s), e.g., 取り直 -> と + り + なお
+  const midIdx = runs.findIndex((r, idx) => idx > 0 && idx < runs.length - 1 && !r.isKanji);
+  if (midIdx > 0) {
+    const midKana = katakanaToHiragana(runs[midIdx].text);
+    const leftSurf = runs.slice(0, midIdx).map((r) => r.text).join('');
+    const rightSurf = runs.slice(midIdx + 1).map((r) => r.text).join('');
+    const minLeft = extractKanjiChars(leftSurf).length || 1;
+    const minRight = extractKanjiChars(rightSurf).length || 1;
+    let searchFrom = minLeft;
+    while (searchFrom <= coreRead.length - midKana.length - minRight) {
+      const hit = coreRead.indexOf(midKana, searchFrom);
+      if (hit < 0) break;
+      const leftSegs = alignCoreToSegments(leftSurf, coreRead.slice(0, hit), kanjiMap);
+      const rightSegs = alignCoreToSegments(rightSurf, coreRead.slice(hit + midKana.length), kanjiMap);
+      return [...leftSegs, { text: runs[midIdx].text, rt: null }, ...rightSegs];
+    }
+  }
+
+  return [{ text: coreSurf, rt: coreRead }];
+}
+
+/**
+ * Splits surface + reading into crisp ruby segments so okurigana and katakana
+ * NEVER get furigana, and multi-kanji compounds align per-kanji when possible.
+ * @returns {Array<{ text: string, rt: string|null }>}
+ */
+export function buildRubySegments(surface, reading, kanjiMap) {
+  if (!surface) return [];
+  if (!reading || !hasKanji(surface)) return [{ text: surface, rt: null }];
+  const rHira = katakanaToHiragana(reading);
+  if (!rHira || rHira === katakanaToHiragana(surface)) {
+    return [{ text: surface, rt: null }];
+  }
+
+  const runs = splitKanjiRuns(surface);
+  const prefixSegs = [];
+  const suffixSegs = [];
+  let left = 0;
+  let right = runs.length;
+  let rStart = 0;
+  let rEnd = rHira.length;
+
+  // Strip leading non-kanji prefixes that match reading (e.g. ラノア, お, ご)
+  while (left < right && !runs[left].isKanji) {
+    const k = katakanaToHiragana(runs[left].text);
+    if (k && rHira.startsWith(k, rStart) && rStart + k.length < rEnd) {
+      prefixSegs.push({ text: runs[left].text, rt: null });
+      rStart += k.length;
+      left++;
+    } else {
+      break;
+    }
+  }
+
+  // Strip trailing non-kanji okurigana/suffixes that match reading (e.g. んでいる, った, す)
+  while (right > left && !runs[right - 1].isKanji) {
+    const k = katakanaToHiragana(runs[right - 1].text);
+    if (k && rEnd - rStart > k.length && rHira.slice(rStart, rEnd).endsWith(k)) {
+      suffixSegs.unshift({ text: runs[right - 1].text, rt: null });
+      rEnd -= k.length;
+      right--;
+    } else {
+      break;
+    }
+  }
+
+  const coreSurf = runs.slice(left, right).map((r) => r.text).join('');
+  const coreRead = rHira.slice(rStart, rEnd);
+  const coreSegs = alignCoreToSegments(coreSurf, coreRead, kanjiMap);
+  return [...prefixSegs, ...coreSegs, ...suffixSegs];
+}
+
+/**
+ * Returns deduplication keys ("kanji:reading") for all kanji segments that have furigana.
+ */
+export function getFuriganaDedupKeys(segments) {
+  const keys = [];
+  for (const seg of segments) {
+    if (seg.rt && hasKanji(seg.text)) {
+      keys.push(`${seg.text}:${seg.rt}`);
+    }
+  }
+  return keys;
 }
 
 /**
@@ -422,7 +541,8 @@ export function tokenizeParagraphOffline(text, rubySpans, dictIndex, compiledIdi
     }
     if (matchedGlossary) {
       const { surf, gl } = matchedGlossary;
-      const entry = findBestEntry(surf, null, dictIndex);
+      const isLoreEntity = gl.category === 'Персонаж' || gl.category === 'Локация';
+      const entry = isLoreEntity ? null : findBestEntry(surf, null, dictIndex);
       const idMatch = idiomAt(i);
       tokens.push(buildCompactToken(surf, gl.reading, entry, gl, idMatch));
       i += surf.length;
@@ -530,7 +650,7 @@ function pickBestDictEntry(list, surface, targetPos = null) {
     if (e.j) sc += (6 - e.j) * 3;
     if (e.k && e.k.includes(surface)) sc += 15;
     if (targetPos && isPosCompatible(e.pos, targetPos)) sc += 12;
-    if (e.ru && e.ru.length) sc += 5;
+    if (e.ru && e.ru.length) sc += 20;
     if (sc > bestScore) {
       bestScore = sc;
       best = e;

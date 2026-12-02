@@ -9,6 +9,8 @@ import {
   compileIdiomMatchers,
   detectIdioms,
   alignWordReading,
+  buildRubySegments,
+  getFuriganaDedupKeys,
   tokenizeParagraphOffline
 } from '../app/js/jp-analyzer.js';
 
@@ -113,6 +115,65 @@ async function main() {
   assert(offlineToks.t.some((t) => t.g === '自動人形'), 'Expected glossary match 自動人形');
   assert(offlineToks.t.some((t) => t.idm !== undefined), 'Expected idiom tag in offline tokenizer');
   console.log('✓ Offline EPUB/TXT tokenizer passed.');
+
+  // Test D: Segmented per-kanji furigana & dedup keys (fixes kakondeiru & mahoudaigaku drift)
+  const kakoSegs = buildRubySegments('囲んでいる', 'かこんでいる', kanjiPayload.kanji);
+  assert.deepEqual(kakoSegs, [
+    { text: '囲', rt: 'かこ' },
+    { text: 'んでいる', rt: null }
+  ], 'Expected 囲[かこ] + んでいる with null rt');
+  assert.deepEqual(getFuriganaDedupKeys(kakoSegs), ['囲:かこ']);
+
+  const ranoaSegs = buildRubySegments('ラノア魔法大学', 'らのあまほうだいがく', kanjiPayload.kanji);
+  assert.equal(ranoaSegs[0].text, 'ラノア');
+  assert.equal(ranoaSegs[0].rt, null, 'Katakana ラノア must not get furigana');
+  assert.deepEqual(ranoaSegs.slice(1), [
+    { text: '魔', rt: 'ま' },
+    { text: '法', rt: 'ほう' },
+    { text: '大', rt: 'だい' },
+    { text: '学', rt: 'がく' }
+  ]);
+  console.log('✓ Segmented furigana tests passed (囲んでいる & ラノア魔法大学).');
+
+  // Test E: mt-218 tokenization, register, Russian coverage & balanced parens
+  const ch218 = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters/mt-218.json'), 'utf8'));
+  const dictById = new Map(dictEntries.map((e) => [e.id, e]));
+  const allToks218 = ch218.paragraphs.flatMap((p) => p.t);
+  assert(allToks218.some((t) => t.s === '研究棟'), 'Expected merged token 研究棟 in mt-218');
+  assert(allToks218.some((t) => t.s === '研究室'), 'Expected merged token 研究室 in mt-218');
+
+  for (const tok of allToks218) {
+    if (['が', 'し', 'たち', 'クリフ', 'ジンジャー', '難しい', '抱いている'].includes(tok.s) && tok.d) {
+      const e = dictById.get(tok.d);
+      assert(e.reg !== 'literary' && e.reg !== 'archaic', `Token ${tok.s} must not be classified as ${e.reg}`);
+      assert(e.ru && e.ru.length > 0, `Token ${tok.s} must have Russian gloss`);
+    }
+  }
+
+  for (const [kch, kinfo] of Object.entries(kanjiPayload.kanji)) {
+    for (const m of kinfo.ru || []) {
+      const openC = (m.match(/\(/g) || []).length;
+      const closeC = (m.match(/\)/g) || []).length;
+      assert.equal(openC, closeC, `Unbalanced parens in kanji ${kch} RU gloss: ${m}`);
+    }
+  }
+  assert(kanjiPayload.kanji['棟'].ru.length > 0, 'Expected Russian gloss on kanji 棟');
+
+  let totalDictToks = 0;
+  let ruDictToks = 0;
+  for (const c of manifest.chapters) {
+    const ch = JSON.parse(fs.readFileSync(path.join(DIST, `data/chapters/${c.id}.json`), 'utf8'));
+    for (const p of ch.paragraphs) {
+      for (const t of p.t) {
+        if (t.p || !t.d) continue;
+        totalDictToks++;
+        if (dictById.get(t.d)?.ru?.length) ruDictToks++;
+      }
+    }
+  }
+  const ruRatio = ruDictToks / Math.max(1, totalDictToks);
+  assert(ruRatio > 0.97, `Expected >97% Russian coverage across all 32 chapters, got ${(ruRatio * 100).toFixed(2)}%`);
+  console.log(`✓ Russian dictionary coverage across 32 chapters: ${(ruRatio * 100).toFixed(2)}% (${ruDictToks}/${totalDictToks}).`);
 
   console.log('=== 4. HTTP Smoke Test ===');
   const server = await startServer(4179);

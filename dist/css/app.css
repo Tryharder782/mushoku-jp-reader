@@ -170,10 +170,16 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
   transition: background 0.12s ease;
 }
 .tok:active, .tok.selected { background: var(--accent-soft); outline: 1px solid var(--accent); }
-.tok ruby { ruby-position: over; }
+.tok ruby {
+  ruby-position: over;
+  ruby-align: center;
+  white-space: nowrap;
+}
 .tok rt {
   font-family: var(--font-jp-sans);
-  font-size: 0.52em;
+  font-size: 0.48em;
+  line-height: 1;
+  letter-spacing: -0.02em;
   color: var(--text-muted);
   font-weight: 400;
   user-select: none;

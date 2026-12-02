@@ -164,6 +164,16 @@ function buildAutoIdiomPattern(expr) {
 function simplifyPos(posList) {
   if (!posList || !posList.length) return 'n';
   for (const p of posList) {
+    if (p === 'prt') return 'prt';
+    if (p === 'aux-v' || p === 'aux') return 'aux-v';
+    if (p === 'conj') return 'conj';
+    if (p === 'int') return 'int';
+    if (p === 'pn') return 'pn';
+    if (p === 'ctr') return 'ctr';
+    if (p === 'num') return 'num';
+    if (p === 'suf' || p === 'n-suf') return 'suf';
+    if (p === 'pref' || p === 'n-pref') return 'pref';
+    if (p === 'adj-pn') return 'adj-pn';
     if (p.startsWith('v5')) return 'v5';
     if (p.startsWith('v1')) return 'v1';
     if (p.startsWith('vs')) return 'vs';
@@ -171,9 +181,6 @@ function simplifyPos(posList) {
     if (p === 'adj-i' || p === 'adj-ix') return 'adj-i';
     if (p === 'adj-na') return 'adj-na';
     if (p === 'adv' || p === 'adv-to') return 'adv';
-    if (p === 'prt') return 'prt';
-    if (p === 'conj') return 'conj';
-    if (p === 'int') return 'int';
     if (p === 'exp') return 'exp';
   }
   return posList[0];
@@ -181,6 +188,30 @@ function simplifyPos(posList) {
 
 function cleanRuGloss(text) {
   return text.replace(/\s+/g, ' ').trim();
+}
+
+function cleanKanjiSingleRuMeaning(raw) {
+  let s = raw.replace(/^\d+\)\s*/, '').trim();
+  const withoutParens = s.replace(/\s*\([^)]*\)/g, '').trim();
+  if (withoutParens.length >= 2) s = withoutParens;
+  let depth = 0;
+  let cut = s.length;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '(') depth++;
+    else if (ch === ')') depth = Math.max(0, depth - 1);
+    else if ((ch === ',' || ch === ';') && depth === 0) {
+      cut = i;
+      break;
+    }
+  }
+  s = s.slice(0, cut).trim();
+  if (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1).trim();
+  // Never return unbalanced parentheses or overly long grammar notes
+  const openCount = (s.match(/\(/g) || []).length;
+  const closeCount = (s.match(/\)/g) || []).length;
+  if (openCount !== closeCount || s.length > 44) return '';
+  return s;
 }
 
 async function main() {
@@ -195,6 +226,14 @@ async function main() {
   const glossaryList = readJson(path.join(SOURCES, 'mushoku-glossary.json'));
   const radicalsRu = readJson(path.join(SOURCES, 'radicals-ru.json'));
   const enRuGloss = readJson(path.join(SOURCES, 'kanji-gloss-en-ru.json'));
+  const ruOverrides = readJson(path.join(SOURCES, 'ru-core-overrides.json'));
+  const overrideBySurfRead = new Map();
+  const overrideBySurf = new Map();
+  for (const ov of ruOverrides) {
+    overrideBySurfRead.set(`${ov.surface}|${ov.reading}`, ov);
+    if (!overrideBySurf.has(ov.surface)) overrideBySurf.set(ov.surface, []);
+    overrideBySurf.get(ov.surface).push(ov);
+  }
 
   // OpenJLPT mappings
   const jlptKanjiMap = new Map();
@@ -279,12 +318,12 @@ async function main() {
     });
   }
 
-  // Extract JMdict idiomatic & proverb expressions with Russian or English glosses
+  // Extract JMdict idiomatic & proverb expressions using full metadata from jmdict-eng + Russian glosses from jmdict-rus
   const allIds = new Set([...rusById.keys(), ...engById.keys()]);
   for (const id of allIds) {
     const rw = rusById.get(id);
     const ew = engById.get(id);
-    const w = rw || ew;
+    const w = ew || rw;
     const isIdiom = w.sense.some((s) => s.misc?.includes('id') || s.misc?.includes('proverb'));
     if (!isIdiom) continue;
 
@@ -306,17 +345,21 @@ async function main() {
     if (!ruGlosses.length && !enGlosses.length) continue;
 
     seenIdiomExpr.add(expr);
-    idiomsDb.push({
+    const item = {
       expr,
       reading,
       pattern: pat,
       literal_ru: '',
-      meaning_ru: ruGlosses.length ? ruGlosses.join('; ') : `(EN) ${enGlosses.join('; ')}`,
+      meaning_ru: ruGlosses.join('; '),
       register: w.sense.some((s) => s.misc?.includes('arch')) ? 'archaic' : 'daily',
       jlpt: jlptVocabByJmId.get(id) ? `N${jlptVocabByJmId.get(id)}` : 'N1',
       note_ru: '',
       curated: false
-    });
+    };
+    if (!ruGlosses.length && enGlosses.length) {
+      item.meaning_en = enGlosses.join('; ');
+    }
+    idiomsDb.push(item);
   }
   fs.writeFileSync(path.join(DATA_OUT, 'idioms-db.json'), JSON.stringify(idiomsDb), 'utf8');
   console.log(`✓ idioms-db.json: ${idiomsDb.length} entries (${curatedIdioms.length} curated)`);
@@ -335,7 +378,7 @@ async function main() {
   for (const id of allIds) {
     const rw = rusById.get(id);
     const ew = engById.get(id);
-    const w = rw || ew;
+    const w = ew || rw;
 
     const isCommon = (w.kanji || []).some((k) => k.common) || (w.kana || []).some((r) => r.common);
     let jlpt = jlptVocabByJmId.get(id) || 0;
@@ -405,28 +448,39 @@ async function main() {
     }
     if (!ruGlosses.length && !enGlosses.length) continue;
 
-    const miscAll = w.sense.flatMap((s) => s.misc || []);
-    const fieldAll = w.sense.flatMap((s) => s.field || []);
+    const primaryMisc = w.sense[0]?.misc || [];
+    const primaryField = w.sense[0]?.field || [];
     const posAll = w.sense.flatMap((s) => s.partOfSpeech || []);
 
     const hasRareK = rareKanjiIdx.length > 0 && rareKanjiIdx.includes(0);
     const hasRareR = rareKanaIdx.length > 0 && rareKanaIdx.includes(0);
-    const reg = classifyRegister(miscAll, fieldAll, isCommon, jlpt, hasRareK, hasRareR);
+    let simplifiedPos = simplifyPos(posAll);
+    let reg = classifyRegister(primaryMisc, primaryField, isCommon, jlpt, hasRareK, hasRareR, [simplifiedPos, ...posAll]);
+
+    // Check Russian core overrides by (kanji/kana, reading)
+    const ov = overrideBySurfRead.get(`${kanjiForms[0] || kanaForms[0]}|${kanaForms[0]}`)
+      || overrideBySurfRead.get(`${kanaForms[0]}|${kanaForms[0]}`);
+    if (ov) {
+      ruGlosses.splice(0, ruGlosses.length, ...ov.ru);
+      reg = ov.reg || reg;
+      if (ov.pos) simplifiedPos = ov.pos;
+      if (ov.j && !jlpt) jlpt = ov.j;
+    }
 
     const entry = {
       id,
       k: kanjiForms.slice(0, 4),
       r: kanaForms[0],
-      pos: simplifyPos(posAll),
+      pos: simplifiedPos,
       reg
     };
     if (kanaForms.length > 1) entry.ra = kanaForms.slice(1, 3);
     if (rareKanjiIdx.length) entry.rk = rareKanjiIdx;
     if (rareKanaIdx.length) entry.rr = rareKanaIdx;
     if (ruGlosses.length) entry.ru = ruGlosses;
-    if (enGlosses.length) entry.en = enGlosses;
+    if (!ruGlosses.length && enGlosses.length) entry.en = enGlosses;
     if (jlpt) entry.j = jlpt;
-    if (isCommon) entry.c = 1;
+    if (isCommon || ov) entry.c = 1;
 
     dictEntries.push(entry);
 
@@ -440,6 +494,73 @@ async function main() {
     for (const rf of entry.ra || []) indexSurface(rf);
   }
 
+  // Insert any Russian override entries missing from dictEntries (e.g. 研究棟, 研究室, 三人, 六人, 七人)
+  let ovCounter = 1;
+  for (const ov of ruOverrides) {
+    const existing = (bySurface.get(ov.surface) || []).find(
+      (e) => katakanaToHiragana(e.r) === katakanaToHiragana(ov.reading) && e.pos === ov.pos
+    );
+    if (existing) {
+      if (!existing.ru || !existing.ru.length) existing.ru = [...ov.ru];
+      existing.reg = ov.reg || existing.reg;
+      existing.c = 1;
+      if (ov.j && !existing.j) existing.j = ov.j;
+      delete existing.en;
+      continue;
+    }
+    const newEntry = {
+      id: `ov-${ovCounter++}`,
+      k: hasKanji(ov.surface) ? [ov.surface] : [],
+      r: ov.reading,
+      pos: ov.pos || 'n',
+      reg: ov.reg || 'daily',
+      ru: [...ov.ru],
+      j: ov.j || 0,
+      c: 1
+    };
+    if (!newEntry.j) delete newEntry.j;
+    dictEntries.push(newEntry);
+    if (!bySurface.has(ov.surface)) bySurface.set(ov.surface, []);
+    bySurface.get(ov.surface).push(newEntry);
+    if (ov.reading !== ov.surface) {
+      if (!bySurface.has(ov.reading)) bySurface.set(ov.reading, []);
+      bySurface.get(ov.reading).push(newEntry);
+    }
+  }
+
+  // Cross-entry Russian inheritance: share RU glosses across readings of the same kanji word (e.g. 棟[とう] <- 棟[むね]) or same reading+POS
+  const ruByKanji = new Map();
+  const ruByReadingPos = new Map();
+  for (const e of dictEntries) {
+    if (!e.ru || !e.ru.length) continue;
+    for (const kf of e.k || []) {
+      if (!ruByKanji.has(kf)) ruByKanji.set(kf, e.ru);
+    }
+    const rp = `${katakanaToHiragana(e.r)}|${e.pos}`;
+    if (!ruByReadingPos.has(rp)) ruByReadingPos.set(rp, e.ru);
+  }
+  let inheritedCount = 0;
+  for (const e of dictEntries) {
+    if (e.ru && e.ru.length) continue;
+    let foundRu = null;
+    for (const kf of e.k || []) {
+      if (ruByKanji.has(kf)) {
+        foundRu = ruByKanji.get(kf);
+        break;
+      }
+    }
+    if (!foundRu) {
+      const rp = `${katakanaToHiragana(e.r)}|${e.pos}`;
+      if (ruByReadingPos.has(rp)) foundRu = ruByReadingPos.get(rp);
+    }
+    if (foundRu) {
+      e.ru = [...foundRu];
+      delete e.en;
+      inheritedCount++;
+    }
+  }
+  console.log(`Cross-entry RU inheritance filled ${inheritedCount} entries.`);
+
   const dictStats = writeGzipJson(path.join(DATA_OUT, 'dict-core.json.gz'), dictEntries);
   console.log(`✓ dict-core.json.gz: ${dictEntries.length} entries (${dictStats.rawKB} KB raw → ${dictStats.gzKB} KB gz)`);
 
@@ -448,8 +569,15 @@ async function main() {
   const readingUsageCount = new Map(); // kanjiChar -> Map<hiraReading, count>
   const kanjiRuMeanings = new Map(); // kanjiChar -> Set<string>
 
-  // Build quick map of single-kanji & kun-okurigana words from jmdict-rus for richer Russian kanji glosses
+  // Build quick map of single-kanji & kun-okurigana words from jmdict-rus & ruOverrides for richer Russian kanji glosses
   const rusSingleMeanings = new Map();
+  for (const ov of ruOverrides) {
+    const chars = [...ov.surface];
+    if (chars.length === 1 && KANJI_RE.test(chars[0]) && ov.ru?.length) {
+      if (!rusSingleMeanings.has(chars[0])) rusSingleMeanings.set(chars[0], []);
+      rusSingleMeanings.get(chars[0]).push(...ov.ru);
+    }
+  }
   for (const w of jmRus.words) {
     const ru = w.sense?.[0]?.gloss?.filter((g) => g.lang === 'rus').map((g) => cleanRuGloss(g.text)) || [];
     if (!ru.length) continue;
@@ -459,8 +587,8 @@ async function main() {
         if (chars.length === 1 || (chars.length <= 3 && !KANJI_RE.test(chars[1]))) {
           if (!rusSingleMeanings.has(chars[0])) rusSingleMeanings.set(chars[0], []);
           const target = rusSingleMeanings.get(chars[0]);
-          if (target.length < 4 && (k.common || w.kana?.[0]?.common)) {
-            target.push(ru[0]);
+          if (target.length < 6 && (k.common || w.kana?.[0]?.common)) {
+            target.push(...ru.slice(0, 3));
           }
         }
       }
@@ -551,8 +679,8 @@ async function main() {
     }
     if (ruSet.size < 2 && rusSingleMeanings.has(ch)) {
       for (const rm of rusSingleMeanings.get(ch)) {
-        const cleanRm = rm.replace(/^\d+\)\s*/, '').split(/[,;]/)[0].trim();
-        if (cleanRm && cleanRm.length <= 36) ruSet.add(cleanRm);
+        const cleanRm = cleanKanjiSingleRuMeaning(rm);
+        if (cleanRm) ruSet.add(cleanRm);
         if (ruSet.size >= 4) break;
       }
     }
@@ -584,22 +712,82 @@ async function main() {
   console.log('=== 6. Tokenizing & Enriching Syosetsu Chapters ===');
   const compiledIdioms = compileIdiomMatchers(idiomsDb);
 
-  const pickDict = (surf, basic, readingHira, posHint) => {
-    const candidates = [surf, basic].filter(Boolean);
-    for (const cand of candidates) {
-      const list = bySurface.get(cand);
-      if (list && list.length) {
-        if (readingHira) {
-          const exactR = list.find((e) => katakanaToHiragana(e.r) === readingHira || (e.ra || []).some((x) => katakanaToHiragana(x) === readingHira));
-          if (exactR) return exactR;
-        }
-        return list.find((e) => e.c) || list[0];
+  const expectedPosSet = (posHint, posDetail1) => {
+    if (posHint === '助詞') return new Set(['prt']);
+    if (posHint === '助動詞') return new Set(['aux-v', 'aux', 'exp', 'v5', 'v1']);
+    if (posHint === '接続詞') return new Set(['conj', 'exp']);
+    if (posHint === '副詞') return new Set(['adv', 'exp']);
+    if (posHint === '連体詞') return new Set(['adj-pn', 'exp']);
+    if (posHint === '感動詞') return new Set(['int', 'exp']);
+    if (posHint === '動詞') return new Set(['v5', 'v1', 'vs', 'vk', 'exp']);
+    if (posHint === '形容詞') return new Set(['adj-i']);
+    if (posHint === '名詞') {
+      if (posDetail1 === '代名詞') return new Set(['pn', 'n']);
+      if (posDetail1 === '数') return new Set(['num', 'n']);
+      if (posDetail1 === '接尾') return new Set(['suf', 'ctr', 'n']);
+      if (posDetail1 === '形容動詞語幹') return new Set(['adj-na', 'n']);
+      if (posDetail1 === '非自立') return new Set(['n', 'prt', 'exp', 'aux-v']);
+      return new Set(['n', 'vs', 'adj-na', 'pn', 'num', 'ctr']);
+    }
+    return null;
+  };
+
+  const scoreCandidate = (e, cand, readingHira, posHint, posDetail1) => {
+    let sc = 0;
+    const exp = expectedPosSet(posHint, posDetail1);
+    const strictGrammar = posHint === '助詞' || posHint === '助動詞' || posHint === '接続詞' || posDetail1 === '接尾';
+    if (exp) {
+      if (exp.has(e.pos)) sc += 35;
+      else if (strictGrammar) sc -= 35;
+      else sc -= 8;
+    }
+    if (e.ru && e.ru.length) sc += 25;
+    if (readingHira) {
+      const eHira = katakanaToHiragana(e.r);
+      const eStem = eHira.length > 1 ? eHira.slice(0, -1) : eHira;
+      if (eHira === readingHira || (e.ra || []).some((x) => katakanaToHiragana(x) === readingHira)) {
+        sc += 24;
+      } else if (eStem && readingHira.startsWith(eStem)) {
+        sc += 20;
+      } else if (eHira && readingHira[0] === eHira[0]) {
+        sc += 10;
       }
     }
+    if (e.c) sc += 12;
+    if (hasKanji(cand) && (e.k || []).includes(cand)) sc += 12;
+    if (e.j) sc += e.j * 2;
+    return sc;
+  };
+
+  const pickDict = (surf, basic, readingHira, posHint, posDetail1) => {
+    const candidates = [...new Set([surf, basic].filter(Boolean))];
+    let best = null;
+    let bestScore = -999;
+    for (const cand of candidates) {
+      const list = bySurface.get(cand);
+      if (!list || !list.length) continue;
+      for (const e of list) {
+        const sc = scoreCandidate(e, cand, readingHira, posHint, posDetail1);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = e;
+        }
+      }
+    }
+    if (best) return best;
+
     const deconvs = deconjugate(surf);
     for (const d of deconvs) {
       const list = bySurface.get(d.base);
-      if (list && list.length) return list.find((e) => e.c) || list[0];
+      if (!list || !list.length) continue;
+      for (const e of list) {
+        const sc = scoreCandidate(e, d.base, readingHira, posHint, posDetail1);
+        if (sc > bestScore) {
+          bestScore = sc;
+          best = e;
+        }
+      }
+      if (best) return best;
     }
     return null;
   };
@@ -624,7 +812,7 @@ async function main() {
       rawItems.push({ kt, start, end });
     }
 
-    // Step A: Merge glossary terms & author <ruby> spans & conjugated verb+auxiliaries cleanly
+    // Step A: Merge glossary terms, author <ruby> spans, compound nouns/counters, and conjugated verb+auxiliaries cleanly
     const merged = [];
     let i = 0;
     while (i < rawItems.length) {
@@ -644,7 +832,8 @@ async function main() {
             basic: surf,
             reading: katakanaToHiragana(rb.rt),
             forcedRuby: rb.rt,
-            pos: '名詞'
+            pos: '名詞',
+            posDetail1: '一般'
           });
           i = j + 1;
           continue;
@@ -670,14 +859,52 @@ async function main() {
             basic: glMatch.surface,
             reading: katakanaToHiragana(glMatch.reading),
             glossary: glMatch.surface,
-            pos: '名詞'
+            pos: '名詞',
+            posDetail1: '固有名詞'
           });
           i = j + 1;
           continue;
         }
       }
 
-      // 3. Merge Verb/Adj + Auxiliary chains (e.g. かかっ + た -> かかった, い + なく + なっ + た)
+      // 3. Merge compound nouns/counters/keigo verbs (e.g. 研究+棟 -> 研究棟, 三+人 -> 三人, ござい+ます -> ございます)
+      if (cur.kt.pos === '名詞' || cur.kt.pos === '接頭詞' || cur.kt.surface_form === 'ござい') {
+        let mergedComp = null;
+        for (const spanLen of [3, 2]) {
+          if (i + spanLen > rawItems.length) continue;
+          const slice = rawItems.slice(i, i + spanLen);
+          const allMergeable = slice.every((it) => {
+            const p = it.kt.pos;
+            const d1 = it.kt.pos_detail_1;
+            if (p === '記号' || p === '助詞' || p === '接続詞') return false;
+            if (d1 === '代名詞' || d1 === '非自立') return false;
+            return p === '名詞' || p === '接頭詞' || p === '助動詞' || it.kt.surface_form === 'ござい';
+          });
+          if (!allMergeable) continue;
+          const combSurf = slice.map((it) => it.kt.surface_form).join('');
+          if (bySurface.has(combSurf)) {
+            const combRead = slice.map((it) => katakanaToHiragana(it.kt.reading || it.kt.surface_form)).join('');
+            mergedComp = {
+              surf: combSurf,
+              start: cur.start,
+              end: slice[slice.length - 1].end,
+              basic: combSurf === 'ございました' || combSurf === 'ございます' ? 'ございます' : combSurf,
+              reading: combRead,
+              pos: slice[0].kt.pos,
+              posDetail1: slice[0].kt.pos_detail_1,
+              nextIdx: i + spanLen
+            };
+            break;
+          }
+        }
+        if (mergedComp) {
+          merged.push(mergedComp);
+          i = mergedComp.nextIdx;
+          continue;
+        }
+      }
+
+      // 4. Merge Verb/Adj + Auxiliary chains (e.g. かかっ + た -> かかった, い + なく + なっ + た)
       const isInflecting = cur.kt.pos === '動詞' || cur.kt.pos === '形容詞';
       if (isInflecting) {
         let endIdx = i;
@@ -689,7 +916,6 @@ async function main() {
             (nxt.pos === '助詞' && nxt.pos_detail_1 === '接続助詞' && ['て', 'で'].includes(nxt.surface_form)) ||
             (nxt.pos === '動詞' && nxt.pos_detail_1 === '非自立' && ['いる', 'いた', 'い', 'ある', 'おく', 'しまう', 'みる', 'くる', 'いく'].includes(nxt.basic_form));
           if (!isAux) break;
-          // Stop merging before copula だ/です/だろう unless it's adj/negative
           if (['だ', 'です', 'だろう', 'らしい', 'ようだ'].includes(nxt.basic_form) && cur.kt.pos === '動詞') break;
           combinedSurf += nxt.surface_form;
           if (nxt.reading) combinedRead += katakanaToHiragana(nxt.reading);
@@ -701,20 +927,21 @@ async function main() {
           end: rawItems[endIdx].end,
           basic: cur.kt.basic_form && cur.kt.basic_form !== '*' ? cur.kt.basic_form : combinedSurf,
           reading: combinedRead,
-          pos: cur.kt.pos
+          pos: cur.kt.pos,
+          posDetail1: cur.kt.pos_detail_1
         });
         i = endIdx + 1;
         continue;
       }
 
-      // 4. Merge prefix (お/ご/不/無) or compound noun suffixes if not punctuation
       merged.push({
         surf: cur.kt.surface_form,
         start: cur.start,
         end: cur.end,
         basic: cur.kt.basic_form && cur.kt.basic_form !== '*' ? cur.kt.basic_form : cur.kt.surface_form,
         reading: cur.kt.reading ? katakanaToHiragana(cur.kt.reading) : '',
-        pos: cur.kt.pos
+        pos: cur.kt.pos,
+        posDetail1: cur.kt.pos_detail_1
       });
       i++;
     }
@@ -729,7 +956,8 @@ async function main() {
 
       const idMatch = idiomAt(m.start);
       const gl = m.glossary ? glossaryMap.get(m.glossary) : glossaryMap.get(m.surf);
-      const entry = pickDict(m.surf, m.basic, m.reading, m.pos);
+      const isLoreEntity = gl && (gl.category === 'Персонаж' || gl.category === 'Локация');
+      const entry = isLoreEntity ? null : pickDict(m.surf, m.basic, m.reading, m.pos, m.posDetail1);
 
       const tok = { s: m.surf };
       const finalRead = m.forcedRuby
