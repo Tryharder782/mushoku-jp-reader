@@ -484,6 +484,161 @@ export function getFuriganaDedupKeys(segments) {
   return keys;
 }
 
+function pickSubwordEntry(sub, expectedRead, dictStore) {
+  const list = dictStore?.bySurface?.get(sub);
+  if (!list || !list.length) return { entry: null, readMatched: false };
+  const expHira = katakanaToHiragana(expectedRead || '');
+  let best = null;
+  let bestSc = -999;
+  let bestReadMatch = false;
+
+  for (const e of list) {
+    if (!(e.k || []).includes(sub)) continue;
+    let sc = 0;
+    const eHira = katakanaToHiragana(e.r);
+    const rMatch = expHira && (eHira === expHira || (e.ra || []).some((x) => katakanaToHiragana(x) === expHira));
+    if (rMatch) sc += 40;
+    else if (expHira && eHira && eHira[0] === expHira[0]) sc += 12;
+    if (e.ru && e.ru.length) sc += 20;
+    if (e.c) sc += 15;
+    if (e.j) sc += e.j * 2;
+    if (sc > bestSc) {
+      bestSc = sc;
+      best = e;
+      bestReadMatch = !!rMatch;
+    }
+  }
+  return { entry: best, readMatched: bestReadMatch };
+}
+
+function splitKanjiRunIntoSubwords(runChars, runSegReads, dictStore) {
+  const n = runChars.length;
+  if (n <= 2) return null;
+
+  const dp = new Array(n + 1).fill(null);
+  dp[0] = { score: 0, parts: [] };
+
+  for (let i = 0; i < n; i++) {
+    if (!dp[i]) continue;
+    const maxLen = Math.min(4, n - i, n - 1); // strict sub-words (< n)
+    for (let len = 1; len <= maxLen; len++) {
+      const sub = runChars.slice(i, i + len).join('');
+      const subRead = runSegReads ? runSegReads.slice(i, i + len).join('') : '';
+      const { entry, readMatched } = pickSubwordEntry(sub, subRead, dictStore);
+      const hasK = len === 1 && !!dictStore?.kanjiMap?.[sub];
+
+      let stepScore = 0;
+      if (len >= 2) {
+        if (!entry) continue;
+        stepScore = readMatched ? 60 : 35;
+        if (entry.c) stepScore += 15;
+        if (entry.ru?.length) stepScore += 8;
+        if (entry.j) stepScore += 5;
+      } else {
+        if (entry) {
+          stepScore = readMatched ? 18 : 10;
+          if (entry.ru?.length) stepScore += 4;
+          if (entry.c) stepScore += 3;
+        } else if (hasK) {
+          stepScore = 6;
+        } else {
+          continue;
+        }
+      }
+
+      const nextScore = dp[i].score + stepScore;
+      if (!dp[i + len] || nextScore > dp[i + len].score) {
+        dp[i + len] = {
+          score: nextScore,
+          parts: [
+            ...dp[i].parts,
+            {
+              type: 'word',
+              surface: sub,
+              reading: subRead || (entry?.r ? katakanaToHiragana(entry.r) : ''),
+              entry
+            }
+          ]
+        };
+      }
+    }
+  }
+
+  return dp[n] && dp[n].parts.length >= 2 ? dp[n].parts : null;
+}
+
+/**
+ * Decomposes compound terms (3+ kanji, or katakana/glossary prefix + 2+ kanji)
+ * into sub-words so learners can understand word structure before individual kanji.
+ * Example: ラノア魔法大学 -> [ラノア, 魔法, 大学] -> (魔+法), (大+学).
+ */
+export function decomposeCompoundWord(surface, reading, dictStore) {
+  if (!surface || !dictStore) return null;
+  const kChars = extractKanjiChars(surface);
+  const segs = buildRubySegments(surface, reading || '', dictStore.kanjiMap);
+  const hasKatakanaPart = segs.some((s) => !s.rt && /[\u30A1-\u30FF]/.test(s.text));
+
+  if (kChars.length < 3 && !(hasKatakanaPart && kChars.length >= 2)) {
+    return null;
+  }
+
+  // Group contiguous single-kanji aligned segments vs unaligned runs / non-kanji prefixes
+  const groups = [];
+  for (const s of segs) {
+    if (s.rt && hasKanji(s.text) && [...s.text].length === 1) {
+      const prev = groups[groups.length - 1];
+      if (prev && prev.type === 'kanji-run') {
+        prev.chars.push(s.text);
+        prev.reads.push(s.rt);
+      } else {
+        groups.push({ type: 'kanji-run', chars: [s.text], reads: [s.rt] });
+      }
+    } else if (s.rt && hasKanji(s.text)) {
+      groups.push({ type: 'kanji-blob', surface: s.text, reading: s.rt });
+    } else if (s.text) {
+      groups.push({ type: 'non-kanji', surface: s.text });
+    }
+  }
+
+  const outParts = [];
+  for (const g of groups) {
+    if (g.type === 'non-kanji') {
+      const gl = dictStore.glossaryMap?.get(g.surface) || null;
+      const { entry } = gl ? { entry: null } : pickSubwordEntry(g.surface, g.surface, dictStore);
+      outParts.push({
+        type: 'prefix',
+        surface: g.surface,
+        reading: g.surface,
+        entry,
+        glossary: gl
+      });
+    } else if (g.type === 'kanji-run') {
+      const surf = g.chars.join('');
+      const read = g.reads.join('');
+      const split = g.chars.length >= 3 ? splitKanjiRunIntoSubwords(g.chars, g.reads, dictStore) : null;
+      if (split) {
+        outParts.push(...split);
+      } else {
+        const { entry } = pickSubwordEntry(surf, read, dictStore);
+        outParts.push({ type: 'word', surface: surf, reading: read, entry });
+      }
+    } else if (g.type === 'kanji-blob') {
+      const chars = [...g.surface];
+      const split = chars.length >= 3 ? splitKanjiRunIntoSubwords(chars, null, dictStore) : null;
+      if (split) {
+        outParts.push(...split);
+      } else {
+        const { entry } = pickSubwordEntry(g.surface, g.reading, dictStore);
+        outParts.push({ type: 'word', surface: g.surface, reading: g.reading, entry });
+      }
+    }
+  }
+
+  // Only return hierarchical decomposition if we got >= 2 parts and at least one kanji word part
+  const hasUsefulPart = outParts.some((p) => p.type === 'word' && (p.entry || [...p.surface].length >= 2));
+  return outParts.length >= 2 && hasUsefulPart ? outParts : null;
+}
+
 /**
  * Client-side offline tokenizer for imported EPUB / TXT files.
  * Produces token arrays compatible with pre-built Syosetsu chapters!

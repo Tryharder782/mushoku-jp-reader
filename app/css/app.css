@@ -42,22 +42,22 @@ html[data-theme="paper"] {
   --fantasy: #0d9488;
 }
 
-html[data-theme="sepia"] {
-  --bg: #efe5d2;
-  --surface: #f7efe0;
-  --surface-2: #e4d6bc;
-  --border: #d2c1a3;
-  --text: #2c2419;
-  --text-muted: #706049;
-  --accent: #a16207;
-  --accent-soft: rgba(161, 98, 7, 0.14);
-  --idiom: #b45309;
-  --idiom-bg: rgba(180, 83, 9, 0.11);
-  --literary: #6d28d9;
-  --daily: #047857;
-  --learning: #0369a1;
-  --learning-bg: rgba(3, 105, 161, 0.12);
-  --fantasy: #0f766e;
+html[data-theme="oled"] {
+  --bg: #000000;
+  --surface: #090a0c;
+  --surface-2: #12141a;
+  --border: #1e222c;
+  --text: #d6d3cb;
+  --text-muted: #7b8294;
+  --accent: #d9a74a;
+  --accent-soft: rgba(217, 167, 74, 0.14);
+  --idiom: #e09119;
+  --idiom-bg: rgba(224, 145, 25, 0.11);
+  --literary: #9c7df2;
+  --daily: #2ec28b;
+  --learning: #38bdf8;
+  --learning-bg: rgba(56, 189, 248, 0.12);
+  --fantasy: #28bfa8;
 }
 
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -289,18 +289,52 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
 .gloss-list { margin: 8px 0 12px; padding-left: 18px; line-height: 1.5; font-size: 15px; }
 .gloss-list li { margin-bottom: 3px; }
 
+.mastery-section {
+  margin: 14px 0 6px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.mastery-title { font-size: 12px; font-weight: 700; color: var(--text); }
+.mastery-hint { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; line-height: 1.35; }
 .mastery-strip {
   display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
-  margin: 12px 0;
+  margin-top: 8px;
 }
 .m-btn {
-  border: 1px solid var(--border); background: var(--surface-2); color: var(--text-muted);
+  border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
   border-radius: 10px; padding: 8px 4px; font-size: 12px; font-weight: 600; cursor: pointer;
 }
-.m-btn.active[data-st="unknown"] { border-color: var(--text-muted); color: var(--text); }
-.m-btn.active[data-st="learning"] { background: var(--learning-bg); border-color: var(--learning); color: var(--learning); }
-.m-btn.active[data-st="known"] { background: rgba(52, 211, 153, 0.16); border-color: var(--daily); color: var(--daily); }
-.m-btn.active[data-st="ignore"] { background: rgba(167, 139, 250, 0.16); border-color: var(--literary); color: var(--literary); }
+.m-btn.active[data-word-st="unknown"], .m-btn.active[data-st="unknown"] { border-color: var(--text-muted); color: var(--text); }
+.m-btn.active[data-word-st="learning"], .m-btn.active[data-st="learning"] { background: var(--learning-bg); border-color: var(--learning); color: var(--learning); }
+.m-btn.active[data-word-st="known"], .m-btn.active[data-st="known"] { background: rgba(52, 211, 153, 0.16); border-color: var(--daily); color: var(--daily); }
+.m-btn.active[data-word-st="ignore"], .m-btn.active[data-st="ignore"] { background: rgba(167, 139, 250, 0.16); border-color: var(--literary); color: var(--literary); }
+
+/* Hierarchical Compound Sub-words */
+.subword-formula {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: 12px; padding: 8px 10px; margin-bottom: 10px; font-size: 13px;
+}
+.formula-chip {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 3px 8px;
+}
+.formula-plus { color: var(--text-muted); font-weight: 700; }
+.subword-group {
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 14px;
+  padding: 10px 12px 4px;
+  margin-bottom: 12px;
+  background: var(--surface);
+}
+.subword-head { margin-bottom: 10px; }
+.subword-title-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.subword-surf { font-family: var(--jp-font); font-size: 20px; font-weight: 700; color: var(--text); }
+.subword-read { font-size: 13.5px; color: var(--accent); }
+.subword-mean { font-size: 13.5px; color: var(--text-muted); margin-top: 3px; line-height: 1.4; }
 
 /* Kanji Breakdown Cards */
 .kanji-section-title { font-size: 12px; font-weight: 700; text-transform: uppercase; color: var(--text-muted); letter-spacing: 0.05em; margin: 16px 0 8px; }

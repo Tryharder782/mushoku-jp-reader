@@ -11,6 +11,7 @@ import {
   alignWordReading,
   buildRubySegments,
   getFuriganaDedupKeys,
+  decomposeCompoundWord,
   tokenizeParagraphOffline
 } from '../app/js/jp-analyzer.js';
 
@@ -134,6 +135,22 @@ async function main() {
     { text: '学', rt: 'がく' }
   ]);
   console.log('✓ Segmented furigana tests passed (囲んでいる & ラノア魔法大学).');
+
+  // Test D2: Hierarchical compound word decomposition
+  const mockStore = { bySurface, kanjiMap: kanjiPayload.kanji, glossaryMap };
+  const decRanoa = decomposeCompoundWord('ラノア魔法大学', 'らのあまほうだいがく', mockStore);
+  assert(decRanoa && decRanoa.length === 3, 'Expected 3 parts for ラノア魔法大学');
+  assert.deepEqual(decRanoa.map((p) => p.surface), ['ラノア', '魔法', '大学']);
+  assert(decRanoa[1].entry?.ru?.length > 0 && decRanoa[2].entry?.ru?.length > 0, 'Expected RU meanings on 魔法 and 大学');
+
+  const decKenkyu = decomposeCompoundWord('研究棟', 'けんきゅうとう', mockStore);
+  assert.deepEqual(decKenkyu?.map((p) => p.surface), ['研究', '棟']);
+
+  const decAuto = decomposeCompoundWord('自動人形', 'じどうにんぎょう', mockStore);
+  assert.deepEqual(decAuto?.map((p) => p.surface), ['自動', '人形']);
+
+  assert.equal(decomposeCompoundWord('決意', 'けつい', mockStore), null, '2-kanji word 決意 should stay flat');
+  console.log('✓ Hierarchical compound decomposition passed (ラノア魔法大学, 研究棟, 自動人形, 決意).');
 
   // Test E: mt-218 tokenization, register, Russian coverage & balanced parens
   const ch218 = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters/mt-218.json'), 'utf8'));

@@ -25,6 +25,7 @@ import {
   katakanaToHiragana,
   alignWordReading,
   buildRubySegments,
+  decomposeCompoundWord,
   REGISTER_META
 } from './jp-analyzer.js';
 
@@ -60,7 +61,16 @@ function gradeLabel(g) {
 }
 
 function applyThemeAndTypography() {
-  document.documentElement.setAttribute('data-theme', settings.theme || 'night');
+  if (settings.theme === 'sepia') {
+    settings.theme = 'oled';
+    saveSettings(settings);
+  }
+  const activeTheme = settings.theme || 'night';
+  document.documentElement.setAttribute('data-theme', activeTheme);
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', activeTheme === 'oled' ? '#000000' : (activeTheme === 'paper' ? '#f6f3eb' : '#121418'));
+  }
   const root = document.documentElement.style;
   root.setProperty('--jp-font', settings.font === 'sans' ? 'var(--font-jp-sans)' : 'var(--font-jp-serif)');
   root.setProperty('--reader-size', `${settings.fontSize || 19}px`);
@@ -338,7 +348,7 @@ function refreshReaderFuriganaAndClasses() {
   }
 }
 
-function buildKanjiBreakdownHtml(wordKanji, wordReading) {
+function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = true) {
   const kChars = extractKanjiChars(wordKanji);
   if (!kChars.length) return '';
 
@@ -346,7 +356,9 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
   const alignedByIdx = new Map();
   aligned.forEach((a, idx) => alignedByIdx.set(idx, a));
 
-  let html = `<div class="kanji-section-title">Разбор по смыслу каждого кандзи (${kChars.length})</div>`;
+  let html = showSectionHeader
+    ? `<div class="kanji-section-title">Разбор по смыслу каждого кандзи (${kChars.length})</div>`
+    : '';
   const seen = new Set();
 
   kChars.forEach((ch, idx) => {
@@ -363,7 +375,6 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
 
     const meaningsRu = k.ru?.length ? k.ru.join(', ') : (k.en?.join(', ') || '—');
     const jlptBadge = k.j ? `<span class="badge jlpt-${k.j}">JLPT N${k.j}</span>` : `<span class="badge">Вне JLPT</span>`;
-    const freqBadge = k.f ? `<span class="badge">Топ-${k.f}</span>` : '';
 
     let activeHtml = '';
     if (active) {
@@ -397,9 +408,7 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
             <div class="kanji-meaning">${esc(meaningsRu)}</div>
             <div class="kanji-submeta">
               ${jlptBadge}
-              ${freqBadge}
               <span class="badge">${esc(gradeLabel(k.g))}</span>
-              <span class="badge">${k.s} черт</span>
             </div>
             <div style="margin-top:8px;display:flex;gap:6px;">
               <button class="m-btn ${kSt?.status === 'learning' ? 'active' : ''}" data-kanji-act="learning" data-ch="${esc(ch)}" data-st="learning" style="padding:4px 10px;">+ Учить</button>
@@ -408,7 +417,12 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
           </div>
         </div>
         ${activeHtml}
-        ${radChips ? `<div class="kanji-radicals"><span>Ключи/части:</span>${radChips}</div>` : ''}
+        ${radChips ? `
+          <details class="kanji-all-readings">
+            <summary>Ключи и части (радикалы)</summary>
+            <div class="kanji-radicals" style="margin-top:6px;">${radChips}</div>
+          </details>
+        ` : ''}
         <details class="kanji-all-readings">
           <summary>Все чтения (● осн. / ◐ сред. / ○ редк.)</summary>
           ${k.on?.length ? `<div style="margin-top:6px;"><strong>Онъёми:</strong> ${fmtReadings(k.on)}</div>` : ''}
@@ -421,6 +435,94 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading) {
   });
 
   return html;
+}
+
+function buildWordDecompositionHtml(wordKanji, wordReading) {
+  if (!wordKanji) return '';
+  const parts = decomposeCompoundWord(wordKanji, wordReading, dict);
+  if (!parts) {
+    return buildKanjiBreakdownHtml(wordKanji, wordReading, true);
+  }
+
+  const formulaHtml = parts.map((p) => {
+    const shortMean = p.glossary
+      ? p.glossary.meaning_ru.split('—')[0].split(',')[0].trim()
+      : (p.entry?.ru?.[0] ? p.entry.ru[0].replace(/^\d+\)\s*/, '').split(/[,;]/)[0].trim() : '');
+    return `<span class="formula-chip"><strong>${esc(p.surface)}</strong>${shortMean ? ` <span class="muted-sm">(${esc(shortMean)})</span>` : ''}</span>`;
+  }).join('<span class="formula-plus">+</span>');
+
+  let html = `<div class="kanji-section-title">Состав слова по частям (${parts.length})</div>`;
+  html += `<div class="subword-formula">${formulaHtml}</div>`;
+
+  for (const p of parts) {
+    if (p.type === 'prefix') {
+      const desc = p.glossary ? p.glossary.meaning_ru : (p.entry?.ru?.join('; ') || 'Имя / часть слова');
+      html += `
+        <div class="subword-group">
+          <div class="subword-head">
+            <div class="subword-title-row">
+              <span class="subword-surf">${esc(p.surface)}</span>
+              ${p.glossary ? `<span class="badge reg-fantasy">${esc(p.glossary.category)}</span>` : ''}
+            </div>
+            <div class="subword-mean">${esc(desc)}</div>
+          </div>
+        </div>
+      `;
+      continue;
+    }
+
+    const pRead = p.reading || p.entry?.r || '';
+    const pMean = p.entry?.ru?.length ? p.entry.ru.slice(0, 2).join('; ') : buildKanjiMeaningHint(p.surface);
+    const jBadge = p.entry?.j ? `<span class="badge jlpt-${p.entry.j}">N${p.entry.j}</span>` : '';
+
+    html += `
+      <div class="subword-group">
+        <div class="subword-head">
+          <div class="subword-title-row">
+            <span class="subword-surf">${esc(p.surface)}</span>
+            ${pRead ? `<span class="subword-read">${esc(pRead)}</span>` : ''}
+            ${jBadge}
+          </div>
+          ${pMean ? `<div class="subword-mean">${esc(pMean)}</div>` : ''}
+        </div>
+        ${buildKanjiBreakdownHtml(p.surface, pRead, false)}
+      </div>
+    `;
+  }
+
+  return html;
+}
+
+function buildWordMasterySectionHtml(stCur) {
+  return `
+    <div class="mastery-section">
+      <div class="mastery-title">Статус изучения слова</div>
+      <div class="mastery-hint">«Учу» — в карточки, «Знаю» — скрыть фуригану, «Скрыть» — убрать подсветку</div>
+      <div class="mastery-strip">
+        <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Новое</button>
+        <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">★ Учу</button>
+        <button class="m-btn ${stCur === 'known' ? 'active' : ''}" data-word-st="known">✓ Знаю</button>
+        <button class="m-btn ${stCur === 'ignore' ? 'active' : ''}" data-word-st="ignore">✕ Скрыть</button>
+      </div>
+    </div>
+  `;
+}
+
+function bindKanjiButtons(rootEl) {
+  rootEl.querySelectorAll('[data-kanji-act]').forEach((btn) => {
+    btn.onclick = async () => {
+      const ch = btn.dataset.ch;
+      const targetSt = btn.dataset.kanjiAct;
+      const cur = kanjiStates.get(ch)?.status;
+      const finalSt = cur === targetSt ? 'unknown' : targetSt;
+      const updated = await setKanjiState(ch, finalSt);
+      if (updated) kanjiStates.set(ch, updated);
+      else kanjiStates.delete(ch);
+
+      const card = btn.closest('.kanji-card');
+      card.querySelectorAll('[data-kanji-act]').forEach((b) => b.classList.toggle('active', b.dataset.kanjiAct === finalSt));
+    };
+  });
 }
 
 function openInspectorSheet() {
@@ -523,25 +625,20 @@ async function inspectToken(pIdx, tIdx, spanEl) {
       : `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
   }
 
-  // 4. Mastery Strip
-  const stCur = wState?.status || 'unknown';
-  html += `
-    <div class="mastery-strip">
-      <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Не знаю</button>
-      <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">Учу</button>
-      <button class="m-btn ${stCur === 'known' ? 'active' : ''}" data-word-st="known">Знаю</button>
-      <button class="m-btn ${stCur === 'ignore' ? 'active' : ''}" data-word-st="ignore">Пропустить</button>
-    </div>
-  `;
-
-  // 5. Kanji Breakdown (if word or idiom contains kanji, never for kana-only grammar tokens)
+  // 4. Hierarchical Word -> Subword -> Kanji Breakdown
   const kanjiSource = isKanaGrammarToken
     ? (idiom?.expr || '')
     : (hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || '')));
   const readSource = isKanaGrammarToken
     ? (idiom?.reading || '')
     : (hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || '')));
-  html += buildKanjiBreakdownHtml(kanjiSource, readSource);
+  html += buildWordDecompositionHtml(kanjiSource, readSource);
+
+  // 5. Word Mastery Status Strip (moved to bottom, hidden on kana grammar particles)
+  const stCur = wState?.status || 'unknown';
+  if (!isKanaGrammarToken) {
+    html += buildWordMasterySectionHtml(stCur);
+  }
 
   // 6. Context Sentence + Optional AI Analysis
   const cacheKey = `${currentChapter.id}:${pIdx}:${tok.s}`;
@@ -585,20 +682,7 @@ async function inspectToken(pIdx, tIdx, spanEl) {
   });
 
   // Bind kanji mastery buttons
-  body.querySelectorAll('[data-kanji-act]').forEach((btn) => {
-    btn.onclick = async () => {
-      const ch = btn.dataset.ch;
-      const targetSt = btn.dataset.kanjiAct;
-      const cur = kanjiStates.get(ch)?.status;
-      const finalSt = cur === targetSt ? 'unknown' : targetSt;
-      const updated = await setKanjiState(ch, finalSt);
-      if (updated) kanjiStates.set(ch, updated);
-      else kanjiStates.delete(ch);
-
-      const card = btn.closest('.kanji-card');
-      card.querySelectorAll('[data-kanji-act]').forEach((b) => b.classList.toggle('active', b.dataset.kanjiAct === finalSt));
-    };
-  });
+  bindKanjiButtons(body);
 
   $('#btn-copy-ctx').onclick = () => {
     navigator.clipboard?.writeText(paraPlain);
@@ -642,15 +726,11 @@ function inspectDictionaryEntry(entry) {
     </div>
     <div class="advice-line">${esc(regMeta.advice)}</div>
     ${renderWordGlossesHtml(entry, surf)}
-    <div class="mastery-strip">
-      <button class="m-btn ${stCur === 'unknown' ? 'active' : ''}" data-word-st="unknown">Не знаю</button>
-      <button class="m-btn ${stCur === 'learning' ? 'active' : ''}" data-word-st="learning">Учу</button>
-      <button class="m-btn ${stCur === 'known' ? 'active' : ''}" data-word-st="known">Знаю</button>
-      <button class="m-btn ${stCur === 'ignore' ? 'active' : ''}" data-word-st="ignore">Пропустить</button>
-    </div>
-    ${buildKanjiBreakdownHtml(surf, entry.r)}
+    ${buildWordDecompositionHtml(surf, entry.r)}
+    ${buildWordMasterySectionHtml(stCur)}
   `;
   openInspectorSheet();
+  bindKanjiButtons(body);
   body.querySelectorAll('[data-word-st]').forEach((btn) => {
     btn.onclick = async () => {
       const nextSt = btn.dataset.wordSt;
