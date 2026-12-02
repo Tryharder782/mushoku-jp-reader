@@ -189,14 +189,17 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
   border-bottom: 2px dotted var(--idiom);
   background: var(--idiom-bg);
 }
-.hl-literary .tok.is-literary:not(.is-known) {
+.hl-literary .tok.is-literary:not(.is-known):not(.is-ignore) {
   text-decoration: underline dotted var(--literary);
   text-underline-offset: 4px;
+}
+.hl-hard .tok.is-hard:not(.is-known):not(.is-ignore):not(.is-idiom):not(.is-literary):not(.is-glossary) {
+  border-bottom: 1.5px dotted var(--accent);
 }
 .hl-learning .tok.is-learning {
   background: var(--learning-bg);
 }
-.tok.is-glossary {
+.hl-glossary .tok.is-glossary {
   border-bottom: 1.5px dashed var(--fantasy);
 }
 .tok.is-known rt { display: none; }

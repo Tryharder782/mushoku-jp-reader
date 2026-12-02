@@ -69,6 +69,8 @@ function applyThemeAndTypography() {
   if (rc) {
     rc.classList.toggle('hl-idioms', !!settings.hlIdioms);
     rc.classList.toggle('hl-literary', !!settings.hlLiterary);
+    rc.classList.toggle('hl-hard', settings.hlHardWords !== false);
+    rc.classList.toggle('hl-glossary', settings.hlGlossary !== false);
     rc.classList.toggle('hl-learning', !!settings.hlLearning);
   }
 
@@ -84,10 +86,26 @@ function applyThemeAndTypography() {
   $('#chk-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
   $('#chk-hl-idioms').checked = !!settings.hlIdioms;
   $('#chk-hl-literary').checked = !!settings.hlLiterary;
+  $('#chk-hl-hard').checked = settings.hlHardWords !== false;
+  $('#chk-hl-glossary').checked = settings.hlGlossary !== false;
   $('#chk-hl-learning').checked = !!settings.hlLearning;
   $('#set-threshold').value = String(settings.furiganaThreshold);
   $('#set-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
   $('#set-show-rare-always').checked = !!settings.showRareAlways;
+}
+
+const GRAMMAR_SKIP_POS = new Set(['prt', 'aux-v', 'aux', 'conj', 'num', 'ctr', 'pn', 'suf', 'pref', 'int']);
+
+function isHardWordToken(tok, entry) {
+  if (!tok || tok.p || tok.g) return false;
+  if (!hasKanji(tok.s)) return false;
+  if (entry && GRAMMAR_SKIP_POS.has(entry.pos)) return false;
+  if (entry?.j) return entry.j <= 2;
+  const kChars = extractKanjiChars(tok.s);
+  return kChars.some((c) => {
+    const j = dict.getKanji(c)?.j || 0;
+    return j === 0 || j <= 2;
+  });
 }
 
 function getWordKey(tok, entry) {
@@ -244,8 +262,10 @@ function renderChapter(chapter) {
       if (tok.idm !== undefined) span.classList.add('is-idiom');
       if (tok.g) span.classList.add('is-glossary');
       if (entry && (entry.reg === 'literary' || entry.reg === 'archaic')) span.classList.add('is-literary');
+      if (isHardWordToken(tok, entry)) span.classList.add('is-hard');
       if (wState?.status === 'learning') span.classList.add('is-learning');
       if (wState?.status === 'known') span.classList.add('is-known');
+      if (wState?.status === 'ignore') span.classList.add('is-ignore');
 
       renderTokenContent(span, tok, entry, wState, seenInChapter);
       pEl.appendChild(span);
@@ -312,6 +332,7 @@ function refreshReaderFuriganaAndClasses() {
 
     span.classList.toggle('is-learning', wState?.status === 'learning');
     span.classList.toggle('is-known', wState?.status === 'known');
+    span.classList.toggle('is-ignore', wState?.status === 'ignore');
 
     renderTokenContent(span, tok, entry, wState, seenInChapter);
   }
@@ -992,7 +1013,13 @@ function wireEvents() {
     refreshReaderFuriganaAndClasses();
   };
 
-  for (const [id, key] of [['#chk-hl-idioms', 'hlIdioms'], ['#chk-hl-literary', 'hlLiterary'], ['#chk-hl-learning', 'hlLearning']]) {
+  for (const [id, key] of [
+    ['#chk-hl-idioms', 'hlIdioms'],
+    ['#chk-hl-literary', 'hlLiterary'],
+    ['#chk-hl-hard', 'hlHardWords'],
+    ['#chk-hl-glossary', 'hlGlossary'],
+    ['#chk-hl-learning', 'hlLearning']
+  ]) {
     $(id).onchange = (e) => {
       settings[key] = e.target.checked;
       saveSettings(settings);

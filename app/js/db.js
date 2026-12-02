@@ -76,6 +76,8 @@ export const DEFAULT_SETTINGS = {
   showRareAlways: true,
   hlIdioms: true,
   hlLiterary: true,
+  hlHardWords: true,
+  hlGlossary: true,
   hlLearning: true,
   lastChapterId: 'mt-218',
   llmProvider: 'gemini',
