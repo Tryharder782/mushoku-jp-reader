@@ -14,6 +14,8 @@ import {
   decomposeCompoundWord,
   tokenizeParagraphOffline
 } from '../app/js/jp-analyzer.js';
+import { DictionaryStore } from '../app/js/dict.js';
+import { formatRuGloss, analyzeWordContext, analyzeKanjiContext } from '../app/js/context-helper.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -31,6 +33,7 @@ async function main() {
     'sw.js',
     'css/app.css',
     'js/app.js',
+    'js/context-helper.js',
     'js/db.js',
     'js/dict.js',
     'js/deconjugate.js',
@@ -44,6 +47,7 @@ async function main() {
     'data/manifest.json',
     'data/dict-core.json.gz',
     'data/kanji-db.json.gz',
+    'data/novel-history.json.gz',
     'data/idioms-db.json',
     'data/mushoku-glossary.json'
   ];
@@ -187,6 +191,102 @@ async function main() {
   const toothEntry = dictEntries.find((e) => e.k?.includes('歯') && e.r === 'は');
   assert(toothEntry && toothEntry.pos === 'n' && toothEntry.ru.some((x) => x.includes('зуб')), 'Expected 歯[は] to be noun meaning зуб');
 
+  // Note 1 regression checks: 案 (not 机), 察した (RU 察する), 全体, 気配, and homophones
+  const p28 = ch218.paragraphs[28];
+  const p29 = ch218.paragraphs[29];
+  const p31 = ch218.paragraphs[31];
+  const tokZentai = p28.t.find((t) => t.s === '全体');
+  assert(tokZentai && tokZentai.d, 'Expected 全体 in P28');
+  const eZentai = dictById.get(tokZentai.d);
+  assert(eZentai.ru.some((g) => g.includes('общий')), 'Expected 全体 to include общий');
+
+  const tokSasshita = p29.t.find((t) => t.s === '察した');
+  assert(tokSasshita && tokSasshita.d, 'Expected 察した in P29');
+  const eSasshita = dictById.get(tokSasshita.d);
+  assert(eSasshita.k.includes('察する') && eSasshita.ru?.length > 0, `Expected 察した to resolve to RU 察する, got ${eSasshita.k} ru=${eSasshita.ru}`);
+
+  const tokKehai = p29.t.find((t) => t.s === '気配');
+  assert(tokKehai && dictById.get(tokKehai.d)?.ru?.[0]?.includes('признак'), 'Expected 気配 to have real RU gloss (not raw см.)');
+
+  const tokAn = p31.t.find((t) => t.s === '案');
+  assert(tokAn && tokAn.d, 'Expected 案 in P31');
+  const eAn = dictById.get(tokAn.d);
+  assert(eAn.r === 'あん' && eAn.k[0] === '案' && eAn.ru.some((g) => g.includes('предложение') || g.includes('план')), `Expected 案[あん], got ${eAn.k}[${eAn.r}]`);
+
+  const p19Naka = ch218.paragraphs[19].t.find((t) => t.s === '中');
+  if (p19Naka?.d) {
+    assert.equal(dictById.get(p19Naka.d).r, 'なか', 'Expected 中 in P19 to read なか (not チュン)');
+  }
+
+  // Note 2, 5, 6 regression checks: novel-history, examples, contextual split
+  const nhPath = path.join(DIST, 'data/novel-history.json.gz');
+  assert(fs.statSync(nhPath).size < 550 * 1024, `Expected novel-history.json.gz < 550 KB, got ${fs.statSync(nhPath).size}`);
+  const novelHistory = readGzipJson(nhPath);
+
+  const store = new DictionaryStore();
+  store.entries = dictEntries;
+  store.byId = dictById;
+  store.bySurface = bySurface;
+  store.kanjiMap = kanjiPayload.kanji;
+  store.glossaryList = glossary;
+  store.glossaryMap = glossaryMap;
+  store.novelHistory = novelHistory;
+  store.buildKanjiIndex();
+
+  const univExamples = store.getWordCompoundExamples('大学', 5);
+  assert(univExamples.length >= 3, 'Expected >=3 compound examples for 大学');
+  assert(univExamples.some((x) => x.surface.includes('魔法大学')), 'Expected 魔法大学 / ラノア魔法大学 in 大学 examples');
+  assert(univExamples.some((x) => x.surface === '専門大学' || x.surface === '大学院'), 'Expected 専門大学 or 大学院 in 大学 examples');
+
+  const kaiExamples = store.getKanjiCompoundExamples('解', '解除', 'かい', 4);
+  assert(kaiExamples.length >= 3, 'Expected >=3 examples for kanji 解');
+
+  const tokKaijo = ch218.paragraphs[35].t.find((t) => t.s === '解除');
+  const occKaijo = store.findPriorNovelOccurrences(ch218, 35, tokKaijo, dictById.get(tokKaijo.d));
+  const priorKai = occKaijo.byKanji.get('解') || [];
+  assert(priorKai.some((x) => x.word === '解雇'), `Expected 解雇 from P27 before 解除 at P35, got ${priorKai.map((x) => x.word)}`);
+
+  const ch219 = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters/mt-219.json'), 'utf8'));
+  const occAcross = store.findPriorNovelOccurrences(ch219, 0, tokKaijo, dictById.get(tokKaijo.d));
+  assert(
+    occAcross.exactWord.some((x) => x.chIdx === 0) &&
+    (occAcross.byKanji.get('解') || []).some((x) => x.chIdx === 0 && x.word !== '解除'),
+    'Expected cross-chapter novel history lookup in mt-219'
+  );
+
+  const ctxZentai = analyzeWordContext({
+    tok: tokZentai,
+    entry: eZentai,
+    para: p28,
+    tIdx: p28.t.indexOf(tokZentai),
+    idiom: null,
+    glossary: null,
+    prevExactOccurrences: []
+  });
+  assert(ctxZentai.contextGlosses.length >= 1 && ctxZentai.generalGlosses.length >= 1, 'Expected 全体の前にの to split contextual vs general glosses');
+  assert(!formatRuGloss(ctxZentai.contextGlosses[0]).includes('{'), 'formatRuGloss must strip Warodai braces');
+
+  const kCtxKai = analyzeKanjiContext({
+    kanjiChar: '解',
+    kanjiInfo: kanjiPayload.kanji['解'],
+    wordMeaningRu: dictById.get(tokKaijo.d).ru.map(formatRuGloss).join('; '),
+    activeAligned: { char: '解', matched: 'かい', baseReading: 'かい' },
+    prevKanjiOccurrences: priorKai,
+    kanjiMap: kanjiPayload.kanji
+  });
+  assert(kCtxKai.diffWarning && kCtxKai.diffWarning.text.includes('解雇'), 'Expected kanji context diffWarning referencing 解雇');
+
+  // Note 3 & 4 DOM/CSS structural checks
+  const distHtml = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
+  const distCss = fs.readFileSync(path.join(DIST, 'css/app.css'), 'utf8');
+  assert(distHtml.includes('id="btn-close-sheet"') && distHtml.includes('id="sheet-drag-zone"'), 'Expected accessible close button & drag bar in index.html');
+  const viewReaderEnd = distHtml.indexOf('</section>', distHtml.indexOf('id="view-reader"'));
+  assert(viewReaderEnd < distHtml.indexOf('id="inspector-panel"'), '#inspector-panel must sit outside #view-reader inside .main-area');
+  assert(distCss.includes('.view:not(.active)') && distCss.includes('display: none !important'), 'Expected explicit .view:not(.active) hide rule in app.css');
+  const readerLayoutBlock = distCss.match(/\.reader-layout\s*\{[^}]*\}/)?.[0] || '';
+  assert(!readerLayoutBlock.includes('display: flex'), '.reader-layout must not override .view display:none');
+  console.log('✓ Notes 1–6 regression checks passed (案, 察した, 全体, 解除->解雇 history, examples, ctx split, nav CSS, close UX).');
+
   for (const [kch, kinfo] of Object.entries(kanjiPayload.kanji)) {
     for (const m of kinfo.ru || []) {
       const openC = (m.match(/\(/g) || []).length;
@@ -216,7 +316,7 @@ async function main() {
   console.log('=== 4. HTTP Smoke Test ===');
   const server = await startServer(4179);
   try {
-    for (const u of ['/', '/manifest.webmanifest', '/data/manifest.json', '/data/dict-core.json.gz', '/data/chapters/mt-218.json']) {
+    for (const u of ['/', '/manifest.webmanifest', '/js/context-helper.js', '/data/manifest.json', '/data/dict-core.json.gz', '/data/novel-history.json.gz', '/data/chapters/mt-218.json']) {
       const res = await fetch(`http://127.0.0.1:4179${u}`);
       assert.equal(res.status, 200, `Expected 200 for ${u}`);
       assert.equal(res.headers.get('content-encoding'), null, 'Must not double-encode .gz');

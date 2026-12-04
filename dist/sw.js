@@ -1,10 +1,11 @@
-const CACHE_NAME = 'mt-jp-reader-v5';
+const CACHE_NAME = 'mt-jp-reader-v6';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/app.css',
   './js/app.js',
+  './js/context-helper.js',
   './js/db.js',
   './js/dict.js',
   './js/deconjugate.js',
@@ -18,7 +19,8 @@ const SHELL_ASSETS = [
   './data/idioms-db.json',
   './data/mushoku-glossary.json',
   './data/dict-core.json.gz',
-  './data/kanji-db.json.gz'
+  './data/kanji-db.json.gz',
+  './data/novel-history.json.gz'
 ];
 
 self.addEventListener('install', (event) => {

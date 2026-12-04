@@ -1,0 +1,293 @@
+import { alignWordReading, katakanaToHiragana } from './jp-analyzer.js';
+
+/**
+ * Converts Warodai markup like "{～の} целый. весь; общий" into clean Russian prose.
+ */
+export function formatRuGloss(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/^[:：]\s*/, '').replace(/^(\d+[.)])[:：]\s*/, '$1 ');
+  s = s.replace(/\{([^}]+)\}\s*/g, (_, inner) => {
+    const cleanInner = inner.replace(/^～/, '〜').replace(/^~/, '〜').trim();
+    return cleanInner ? `${cleanInner}: ` : '';
+  });
+  return s.replace(/:\s*:/g, ':').replace(/\s+/g, ' ').trim();
+}
+
+/**
+ * Formats a Warodai Russian gloss into safe HTML, rendering "{～...}" usage markers as badges.
+ */
+export function formatRuGlossHtml(raw, escFn) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  s = s.replace(/^[:：]\s*/, '').replace(/^(\d+[.)])[:：]\s*/, '$1 ');
+
+  const out = [];
+  const re = /\{([^}]+)\}/g;
+  let last = 0;
+  let m;
+  while ((m = re.exec(s)) !== null) {
+    if (m.index > last) {
+      out.push(escFn(s.slice(last, m.index)));
+    }
+    const tag = m[1].replace(/^～/, '〜').replace(/^~/, '〜').trim();
+    if (tag) {
+      out.push(`<span class="usage-tag">${escFn(tag)}</span>`);
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) {
+    out.push(escFn(s.slice(last)));
+  }
+  return out.join('').trim();
+}
+
+function getAdjacentContext(para, tIdx) {
+  const toks = para?.t || [];
+  let prevTok = null;
+  for (let i = tIdx - 1; i >= 0; i--) {
+    if (toks[i].p) {
+      if (/[。！？「」『』、\n]/.test(toks[i].s)) break;
+      continue;
+    }
+    prevTok = toks[i];
+    break;
+  }
+
+  let immNext = null;
+  if (tIdx + 1 < toks.length && !toks[tIdx + 1].p) {
+    immNext = toks[tIdx + 1];
+  }
+
+  let nextTok = null;
+  let nextTok2 = null;
+  for (let i = tIdx + 1; i < toks.length; i++) {
+    if (toks[i].p) {
+      if (/[。！？「」『』\n]/.test(toks[i].s)) break;
+      continue;
+    }
+    if (!nextTok) nextTok = toks[i];
+    else {
+      nextTok2 = toks[i];
+      break;
+    }
+  }
+
+  return { prevTok, immNext, nextTok, nextTok2 };
+}
+
+function detectContextTagFromTokens(tok, entry, immNext, nextTok, nextTok2) {
+  const s = tok?.s || '';
+  const b = tok?.b || s;
+  const imm = immNext?.s || '';
+
+  if (imm === 'の') return { tag: 'no', label: `в связке «${s}の…»` };
+  if (imm === 'に' && (nextTok2?.s?.startsWith('す') || nextTok2?.s?.startsWith('し'))) {
+    return { tag: 'nisuru', label: `в обороте «${s}にする»` };
+  }
+  if (imm === 'に') return { tag: 'ni', label: `в конструкции «${s}に»` };
+  if (imm === 'で') return { tag: 'de', label: `в конструкции «${s}で»` };
+  if (imm === 'と') return { tag: 'to', label: `в сочетании «${s}と»` };
+  if (imm === 'な' || (entry?.pos === 'adj-na' && ['だ', 'だった', 'です'].includes(imm))) {
+    return { tag: 'na', label: `как определение «${s}${imm || 'な'}»` };
+  }
+  if (imm === '的') return { tag: 'teki', label: `в слове «${s}的»` };
+
+  const isSuruForm =
+    entry?.pos === 'vs' &&
+    ((s !== b && s.startsWith(b) && 'しすさせ'.includes(s[b.length] || '')) ||
+      imm.startsWith('す') ||
+      imm.startsWith('し') ||
+      imm.startsWith('さ') ||
+      imm.startsWith('せ'));
+  if (isSuruForm) {
+    return { tag: 'suru', label: 'как глагол (〜する)' };
+  }
+  if (entry?.pos === 'vs' && ['の', 'を', 'が', 'と', 'は', 'も', 'へ', 'から'].includes(imm)) {
+    return { tag: 'noun', label: 'как существительное' };
+  }
+  if (nextTok?.s === 'が' && ['出', '出た', '出る', 'ある', 'あった'].some((x) => (nextTok2?.s || '').startsWith(x))) {
+    return { tag: `ga_${nextTok2.s}`, label: `в выражении «${s}が${nextTok2.s}»` };
+  }
+  return { tag: '', label: '' };
+}
+
+function matchesBraceTag(gloss, ctxTag) {
+  if (!ctxTag) return false;
+  const braces = [...String(gloss || '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
+  if (!braces.length) return false;
+  for (const br of braces) {
+    if (ctxTag === 'no' && /～の/.test(br)) return true;
+    if (ctxTag === 'nisuru' && /～にする/.test(br)) return true;
+    if (ctxTag === 'ni' && /～\[?に\]?/.test(br) && !/にする/.test(br)) return true;
+    if (ctxTag === 'de' && /～\[?で\]?/.test(br)) return true;
+    if (ctxTag === 'to' && /～\[?と\]?/.test(br)) return true;
+    if (ctxTag === 'na' && /～\[?(?:な|だ)/.test(br)) return true;
+    if (ctxTag === 'teki' && /～的/.test(br)) return true;
+    if (ctxTag === 'suru' && /～する/.test(br)) return true;
+  }
+  return false;
+}
+
+/**
+ * Separates a word's senses into "meaning right here in context" vs "general dictionary meanings",
+ * and flags differences compared to earlier occurrences in the novel.
+ */
+export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, prevExactOccurrences = [] }) {
+  const ruList = entry?.ru || [];
+  const { prevTok, immNext, nextTok, nextTok2 } = getAdjacentContext(para, tIdx);
+  const { tag, label } = detectContextTagFromTokens(tok, entry, immNext, nextTok, nextTok2);
+
+  let contextLabel = label;
+  const contextGlosses = [];
+  const generalGlosses = [];
+
+  if (ruList.length) {
+    for (const g of ruList) {
+      if (tag && matchesBraceTag(g, tag)) {
+        contextGlosses.push(g);
+      } else if (tag === 'noun' && !/\{～する\}/.test(g)) {
+        contextGlosses.push(g);
+      } else {
+        generalGlosses.push(g);
+      }
+    }
+    // If all non-suru noun glosses were moved into contextGlosses leaving none in general, keep full set accessible if needed
+    if (contextGlosses.length === ruList.length && tag === 'noun' && ruList.length <= 1) {
+      contextGlosses.length = 0;
+      generalGlosses.push(...ruList);
+    }
+    // When there are multiple senses and no Warodai brace matched, promote the lead sense with context clue if an idiom/collocation is active
+    if (!contextGlosses.length && idiom?.meaning_ru) {
+      contextLabel = `в выражении «${idiom.expr}»`;
+      contextGlosses.push(idiom.meaning_ru);
+      generalGlosses.length = 0;
+      generalGlosses.push(...ruList);
+    }
+  } else if (glossary?.meaning_ru || idiom?.meaning_ru) {
+    if (idiom?.meaning_ru) {
+      contextLabel = `в выражении «${idiom.expr}»`;
+      contextGlosses.push(idiom.meaning_ru);
+    }
+    if (glossary?.meaning_ru) {
+      contextLabel = contextLabel || `термин мира MT (${glossary.category})`;
+      contextGlosses.push(glossary.meaning_ru);
+    }
+  }
+
+  // Fallback for 2+ distinct general glosses without brace tags so user always sees contextual primary vs full range
+  if (!contextGlosses.length && generalGlosses.length >= 2 && contextLabel) {
+    contextGlosses.push(generalGlosses.shift());
+  }
+
+  // Compare against earlier occurrences of the same word
+  let diffNote = '';
+  const curRead = katakanaToHiragana(tok?.r || entry?.r || '');
+  if (prevExactOccurrences.length) {
+    const prev = prevExactOccurrences[0];
+    const prevRead = katakanaToHiragana(prev.reading || '');
+    if (curRead && prevRead && prevRead !== curRead) {
+      diffNote = `Чтение отличается от прошлого раза: ранее «${prevRead}» (${prev.where}), здесь «${curRead}».`;
+    } else if (tag === 'no' && prev.snippet && !prev.snippet.includes(`${tok.b || tok.s}の`)) {
+      diffNote = `Ранее встречалось в другой грамматической связке (${prev.where}).`;
+    } else if (idiom && prev.snippet && !prev.snippet.includes(idiom.expr)) {
+      diffNote = `Здесь входит в идиому «${idiom.expr}» — ранее употреблялось отдельно (${prev.where}).`;
+    }
+  }
+
+  const primaryMeaningForKanji = [
+    ...(contextGlosses.length ? contextGlosses : []),
+    ...generalGlosses
+  ]
+    .map(formatRuGloss)
+    .join('; ');
+
+  return {
+    contextTag: tag,
+    contextLabel,
+    contextGlosses,
+    generalGlosses,
+    diffNote,
+    primaryMeaningForKanji,
+    prevTok,
+    nextTok
+  };
+}
+
+function extractRuStems(text) {
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/[^а-яёa-z0-9\s-]/gi, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4);
+  return words.map((w) => w.slice(0, Math.min(5, w.length)));
+}
+
+/**
+ * Analyzes a single kanji's contextual role in the current word vs its general meanings,
+ * and checks if it previously appeared with a different reading or meaning in another word.
+ */
+export function analyzeKanjiContext({
+  kanjiChar,
+  kanjiInfo,
+  wordMeaningRu = '',
+  activeAligned = null,
+  prevKanjiOccurrences = [],
+  kanjiMap = null
+}) {
+  const generalMeanings = kanjiInfo?.ru || [];
+  const wordStems = extractRuStems(wordMeaningRu);
+  const matchedInWord = [];
+
+  for (const gm of generalMeanings) {
+    const gmStems = extractRuStems(gm);
+    if (gmStems.some((gs) => wordStems.some((ws) => ws.startsWith(gs.slice(0, 4)) || gs.startsWith(ws.slice(0, 4))))) {
+      matchedInWord.push(gm);
+    }
+  }
+
+  let diffWarning = null;
+  if (prevKanjiOccurrences.length) {
+    const curRead = activeAligned?.baseReading || activeAligned?.matched || '';
+    for (const prev of prevKanjiOccurrences) {
+      let prevRead = '';
+      if (kanjiMap && prev.word && prev.reading) {
+        const prevAligned = alignWordReading(prev.word, prev.reading, kanjiMap);
+        const matchCh = prevAligned.find((a) => a.char === kanjiChar);
+        if (matchCh) prevRead = matchCh.baseReading || matchCh.matched || '';
+      }
+      if (curRead && prevRead && curRead !== prevRead) {
+        diffWarning = {
+          type: 'reading',
+          text: `Чтение отличается от прошлого сочетания: в «${prev.word}» читалось как «${prevRead}» (${prev.where}), здесь — «${curRead}».`,
+          prev
+        };
+        break;
+      }
+    }
+    if (!diffWarning) {
+      const prev = prevKanjiOccurrences[0];
+      const prevStems = extractRuStems(prev.meaningShort || '');
+      const hasSharedMeaning = prevStems.some((ps) => wordStems.some((ws) => ws.startsWith(ps.slice(0, 4))));
+      if (!hasSharedMeaning && prev.meaningShort) {
+        diffWarning = {
+          type: 'meaning',
+          text: `Новое сочетание кандзи: ранее встречался в «${prev.word}» (${prev.meaningShort}) — ${prev.where}.`,
+          prev
+        };
+      } else {
+        diffWarning = {
+          type: 'combo',
+          text: `Ранее этот кандзи встречался в другом слове: «${prev.word}» (${prev.where}).`,
+          prev
+        };
+      }
+    }
+  }
+
+  return {
+    matchedInWord,
+    generalMeanings,
+    diffWarning
+  };
+}

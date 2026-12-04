@@ -28,6 +28,12 @@ import {
   decomposeCompoundWord,
   REGISTER_META
 } from './jp-analyzer.js';
+import {
+  formatRuGloss,
+  formatRuGlossHtml,
+  analyzeWordContext,
+  analyzeKanjiContext
+} from './context-helper.js';
 
 const dict = new DictionaryStore();
 let settings = null;
@@ -91,17 +97,17 @@ function applyThemeAndTypography() {
   $$('[data-set-theme]').forEach((b) => b.classList.toggle('active', b.dataset.setTheme === settings.theme));
   $$('[data-set-font]').forEach((b) => b.classList.toggle('active', b.dataset.setFont === settings.font));
   $$('[data-set-threshold]').forEach((b) => b.classList.toggle('active', Number(b.dataset.setThreshold) === Number(settings.furiganaThreshold)));
-  $('#pop-font-size').value = settings.fontSize || 19;
-  $('#pop-size-val').textContent = `${settings.fontSize || 19}px`;
-  $('#chk-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
-  $('#chk-hl-idioms').checked = !!settings.hlIdioms;
-  $('#chk-hl-literary').checked = !!settings.hlLiterary;
-  $('#chk-hl-hard').checked = settings.hlHardWords !== false;
-  $('#chk-hl-glossary').checked = settings.hlGlossary !== false;
-  $('#chk-hl-learning').checked = !!settings.hlLearning;
-  $('#set-threshold').value = String(settings.furiganaThreshold);
-  $('#set-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
-  $('#set-show-rare-always').checked = !!settings.showRareAlways;
+  if ($('#pop-font-size')) $('#pop-font-size').value = settings.fontSize || 19;
+  if ($('#pop-size-val')) $('#pop-size-val').textContent = `${settings.fontSize || 19}px`;
+  if ($('#chk-hide-repeat')) $('#chk-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
+  if ($('#chk-hl-idioms')) $('#chk-hl-idioms').checked = !!settings.hlIdioms;
+  if ($('#chk-hl-literary')) $('#chk-hl-literary').checked = !!settings.hlLiterary;
+  if ($('#chk-hl-hard')) $('#chk-hl-hard').checked = settings.hlHardWords !== false;
+  if ($('#chk-hl-glossary')) $('#chk-hl-glossary').checked = settings.hlGlossary !== false;
+  if ($('#chk-hl-learning')) $('#chk-hl-learning').checked = !!settings.hlLearning;
+  if ($('#set-threshold')) $('#set-threshold').value = String(settings.furiganaThreshold);
+  if ($('#set-hide-repeat')) $('#set-hide-repeat').checked = settings.hideRepeatedFurigana !== false;
+  if ($('#set-show-rare-always')) $('#set-show-rare-always').checked = !!settings.showRareAlways;
 }
 
 const GRAMMAR_SKIP_POS = new Set(['prt', 'aux-v', 'aux', 'conj', 'num', 'ctr', 'pn', 'suf', 'pref', 'int']);
@@ -163,14 +169,36 @@ function buildKanjiMeaningHint(surface) {
   return parts.length ? `По смыслу кандзи: ${parts.join(' + ')}` : '';
 }
 
-function renderWordGlossesHtml(entry, surface) {
+function renderWordGlossesHtml(entry, surface, ctxAnalysis = null) {
   if (!entry) return '';
   if (entry.ru && entry.ru.length) {
-    return `<ul class="gloss-list">${entry.ru.map((g) => `<li>${esc(g)}</li>`).join('')}</ul>`;
+    if (ctxAnalysis?.contextGlosses?.length) {
+      return `
+        <div class="ctx-meaning-box">
+          <div class="ctx-meaning-label">Значение здесь${ctxAnalysis.contextLabel ? ` · ${esc(ctxAnalysis.contextLabel)}` : ''}</div>
+          <ul class="gloss-list">${ctxAnalysis.contextGlosses.map((g) => `<li>${formatRuGlossHtml(g, esc)}</li>`).join('')}</ul>
+        </div>
+        ${ctxAnalysis.diffNote ? `<div class="diff-alert">⚠ ${esc(ctxAnalysis.diffNote)}</div>` : ''}
+        ${ctxAnalysis.generalGlosses.length ? `
+          <div class="general-meaning-label">Значение вообще / другие значения</div>
+          <ul class="gloss-list">${ctxAnalysis.generalGlosses.map((g) => `<li>${formatRuGlossHtml(g, esc)}</li>`).join('')}</ul>
+        ` : ''}
+      `;
+    }
+    return `
+      ${ctxAnalysis?.diffNote ? `<div class="diff-alert">⚠ ${esc(ctxAnalysis.diffNote)}</div>` : ''}
+      <ul class="gloss-list">${entry.ru.map((g) => `<li>${formatRuGlossHtml(g, esc)}</li>`).join('')}</ul>
+    `;
   }
   const hint = buildKanjiMeaningHint(entry.k?.[0] || surface);
   const enList = entry.en || [];
   return `
+    ${ctxAnalysis?.contextGlosses?.length ? `
+      <div class="ctx-meaning-box">
+        <div class="ctx-meaning-label">Значение здесь${ctxAnalysis.contextLabel ? ` · ${esc(ctxAnalysis.contextLabel)}` : ''}</div>
+        <ul class="gloss-list">${ctxAnalysis.contextGlosses.map((g) => `<li>${formatRuGlossHtml(g, esc)}</li>`).join('')}</ul>
+      </div>
+    ` : ''}
     ${hint ? `<div class="advice-line" style="color:var(--text);font-size:14px;margin:8px 0;">${esc(hint)}</div>` : ''}
     ${enList.length ? `
       <details class="kanji-all-readings" style="margin:6px 0 10px;">
@@ -179,6 +207,81 @@ function renderWordGlossesHtml(entry, surface) {
       </details>
     ` : ''}
   `;
+}
+
+function renderExamplesListHtml(examples) {
+  if (!examples?.length) return '';
+  return `
+    <div class="examples-box">
+      ${examples.map((ex) => {
+        const attr = ex.glossary
+          ? `data-inspect-glossary="${esc(ex.glossary)}"`
+          : `data-inspect-word="${esc(ex.id)}"`;
+        return `
+          <button type="button" class="example-chip" ${attr}>
+            <div class="example-head">
+              <span class="example-ja">${esc(ex.surface)}</span>
+              ${ex.reading ? `<span class="example-read">${esc(ex.reading)}</span>` : ''}
+              ${ex.jlpt ? `<span class="badge jlpt-${ex.jlpt}" style="font-size:10px;padding:1px 6px;">N${ex.jlpt}</span>` : ''}
+              ${ex.isGlossary ? `<span class="badge reg-fantasy" style="font-size:10px;padding:1px 6px;">MT</span>` : ''}
+              ${ex.sameReading ? `<span class="badge reg-daily" style="font-size:10px;padding:1px 6px;">то же чтение</span>` : ''}
+            </div>
+            <div class="example-mean">${esc(ex.meaning)}</div>
+          </button>
+        `;
+      }).join('')}
+    </div>
+  `;
+}
+
+function highlightInSnippetHtml(snippet, targetWord) {
+  const s = String(snippet || '');
+  if (!s) return '';
+  if (!targetWord) return esc(s);
+  const idx = s.indexOf(targetWord);
+  if (idx < 0) return esc(s);
+  return `${esc(s.slice(0, idx))}<mark>${esc(targetWord)}</mark>${esc(s.slice(idx + targetWord.length))}`;
+}
+
+function renderNovelHistoryHtml(history, currentWord) {
+  if (!history) return '';
+  const hasExact = history.exactWord?.length > 0;
+  const kanjiEntries = [...(history.byKanji?.entries() || [])].filter(([, list]) => list.length > 0);
+  if (!hasExact && !kanjiEntries.length) return '';
+
+  let html = `<div class="history-section"><div class="kanji-section-title" style="margin-top:0;">📖 Ранее в ранобэ</div>`;
+
+  if (hasExact) {
+    html += `<div class="general-meaning-label" style="margin-top:4px;">Слово «${esc(currentWord)}» встречалось ранее:</div>`;
+    for (const occ of history.exactWord) {
+      html += `
+        <div class="history-item">
+          <div class="history-where">${esc(occ.where)}</div>
+          <div class="history-quote">${highlightInSnippetHtml(occ.snippet, occ.word || currentWord)}</div>
+        </div>
+      `;
+    }
+  }
+
+  if (kanjiEntries.length) {
+    html += `<div class="general-meaning-label" style="margin-top:10px;">Эти же кандзи в других словах ранее:</div>`;
+    for (const [kch, occs] of kanjiEntries) {
+      for (const occ of occs.slice(0, 2)) {
+        html += `
+          <div class="history-item">
+            <div class="history-where">Кандзи <strong>${esc(kch)}</strong> · ${esc(occ.where)}</div>
+            <div class="history-word-meta">
+              <strong>${esc(occ.word)}</strong>${occ.reading ? ` (${esc(occ.reading)})` : ''}${occ.meaningShort ? ` — ${esc(occ.meaningShort)}` : ''}
+            </div>
+            <div class="history-quote">${highlightInSnippetHtml(occ.snippet, occ.word)}</div>
+          </div>
+        `;
+      }
+    }
+  }
+
+  html += `</div>`;
+  return html;
 }
 
 function renderTokenContent(span, tok, entry, wState, seenInChapter) {
@@ -348,13 +451,14 @@ function refreshReaderFuriganaAndClasses() {
   }
 }
 
-function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = true) {
+function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = true, options = {}) {
   const kChars = extractKanjiChars(wordKanji);
   if (!kChars.length) return '';
 
   const aligned = alignWordReading(wordKanji, wordReading, dict.kanjiMap);
   const alignedByIdx = new Map();
   aligned.forEach((a, idx) => alignedByIdx.set(idx, a));
+  const collapseKanjiExamples = options.collapseExamples ?? (kChars.length >= 3);
 
   let html = showSectionHeader
     ? `<div class="kanji-section-title">Разбор по смыслу каждого кандзи (${kChars.length})</div>`
@@ -373,7 +477,15 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
       return;
     }
 
-    const meaningsRu = k.ru?.length ? k.ru.join(', ') : (k.en?.join(', ') || '—');
+    const kanjiCtx = analyzeKanjiContext({
+      kanjiChar: ch,
+      kanjiInfo: k,
+      wordMeaningRu: options.wordMeaningRu || '',
+      activeAligned: active,
+      prevKanjiOccurrences: options.historyByKanji?.get(ch) || [],
+      kanjiMap: dict.kanjiMap
+    });
+    const meaningsRu = kanjiCtx.generalMeanings.length ? kanjiCtx.generalMeanings.join(', ') : (k.en?.join(', ') || '—');
     const jlptBadge = k.j ? `<span class="badge jlpt-${k.j}">JLPT N${k.j}</span>` : `<span class="badge">Вне JLPT</span>`;
 
     let activeHtml = '';
@@ -386,6 +498,13 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
         </div>
       `;
     }
+
+    const kanjiExamples = dict.getKanjiCompoundExamples(
+      ch,
+      options.excludeWord || wordKanji,
+      active?.baseReading || active?.matched || '',
+      4
+    );
 
     const radChips = (k.rad || []).map((r) => {
       const rm = dict.getRadicalMeaning(r);
@@ -405,7 +524,12 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
         <div class="kanji-card-top">
           <div class="kanji-glyph-box">${esc(ch)}</div>
           <div class="kanji-meta">
-            <div class="kanji-meaning">${esc(meaningsRu)}</div>
+            ${kanjiCtx.matchedInWord.length ? `
+              <div class="kanji-ctx-pill">В этом слове: ${esc(kanjiCtx.matchedInWord.join(', '))}</div>
+              <div class="kanji-general-line">Значение вообще: ${esc(meaningsRu)}</div>
+            ` : `
+              <div class="kanji-meaning">${esc(meaningsRu)}</div>
+            `}
             <div class="kanji-submeta">
               ${jlptBadge}
               <span class="badge">${esc(gradeLabel(k.g))}</span>
@@ -416,7 +540,14 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
             </div>
           </div>
         </div>
+        ${kanjiCtx.diffWarning ? `<div class="diff-alert">${kanjiCtx.diffWarning.type === 'reading' ? '⚠' : '⚡'} ${esc(kanjiCtx.diffWarning.text)}</div>` : ''}
         ${activeHtml}
+        ${kanjiExamples.length ? `
+          <details class="kanji-all-readings" ${collapseKanjiExamples ? '' : 'open'}>
+            <summary>Примеры слов с «${esc(ch)}» (${kanjiExamples.length})</summary>
+            ${renderExamplesListHtml(kanjiExamples)}
+          </details>
+        ` : ''}
         ${radChips ? `
           <details class="kanji-all-readings">
             <summary>Ключи и части (радикалы)</summary>
@@ -437,17 +568,17 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
   return html;
 }
 
-function buildWordDecompositionHtml(wordKanji, wordReading) {
+function buildWordDecompositionHtml(wordKanji, wordReading, options = {}) {
   if (!wordKanji) return '';
   const parts = decomposeCompoundWord(wordKanji, wordReading, dict);
   if (!parts) {
-    return buildKanjiBreakdownHtml(wordKanji, wordReading, true);
+    return buildKanjiBreakdownHtml(wordKanji, wordReading, true, options);
   }
 
   const formulaHtml = parts.map((p) => {
     const shortMean = p.glossary
       ? p.glossary.meaning_ru.split('—')[0].split(',')[0].trim()
-      : (p.entry?.ru?.[0] ? p.entry.ru[0].replace(/^\d+\)\s*/, '').split(/[,;]/)[0].trim() : '');
+      : (p.entry?.ru?.[0] ? formatRuGloss(p.entry.ru[0]).replace(/^\d+[.)]\s*/, '').split(/[,;]/)[0].trim() : '');
     return `<span class="formula-chip"><strong>${esc(p.surface)}</strong>${shortMean ? ` <span class="muted-sm">(${esc(shortMean)})</span>` : ''}</span>`;
   }).join('<span class="formula-plus">+</span>');
 
@@ -456,7 +587,7 @@ function buildWordDecompositionHtml(wordKanji, wordReading) {
 
   for (const p of parts) {
     if (p.type === 'prefix') {
-      const desc = p.glossary ? p.glossary.meaning_ru : (p.entry?.ru?.join('; ') || 'Имя / часть слова');
+      const desc = p.glossary ? p.glossary.meaning_ru : (p.entry?.ru?.map(formatRuGloss).join('; ') || 'Имя / часть слова');
       html += `
         <div class="subword-group">
           <div class="subword-head">
@@ -472,8 +603,9 @@ function buildWordDecompositionHtml(wordKanji, wordReading) {
     }
 
     const pRead = p.reading || p.entry?.r || '';
-    const pMean = p.entry?.ru?.length ? p.entry.ru.slice(0, 2).join('; ') : buildKanjiMeaningHint(p.surface);
+    const pMean = p.entry?.ru?.length ? p.entry.ru.slice(0, 2).map(formatRuGloss).join('; ') : buildKanjiMeaningHint(p.surface);
     const jBadge = p.entry?.j ? `<span class="badge jlpt-${p.entry.j}">N${p.entry.j}</span>` : '';
+    const subWordExamples = [...p.surface].length >= 2 ? dict.getWordCompoundExamples(p.surface, 3) : [];
 
     html += `
       <div class="subword-group">
@@ -484,8 +616,19 @@ function buildWordDecompositionHtml(wordKanji, wordReading) {
             ${jBadge}
           </div>
           ${pMean ? `<div class="subword-mean">${esc(pMean)}</div>` : ''}
+          ${subWordExamples.length ? `
+            <details class="kanji-all-readings" style="margin-top:6px;" open>
+              <summary>Где ещё используется «${esc(p.surface)}» (${subWordExamples.length})</summary>
+              ${renderExamplesListHtml(subWordExamples)}
+            </details>
+          ` : ''}
         </div>
-        ${buildKanjiBreakdownHtml(p.surface, pRead, false)}
+        ${buildKanjiBreakdownHtml(p.surface, pRead, false, {
+          wordMeaningRu: pMean || options.wordMeaningRu || '',
+          historyByKanji: options.historyByKanji,
+          excludeWord: wordKanji,
+          collapseExamples: true
+        })}
       </div>
     `;
   }
@@ -526,15 +669,68 @@ function bindKanjiButtons(rootEl) {
 }
 
 function openInspectorSheet() {
-  $('#inspector-panel').classList.remove('hidden');
+  const sheet = $('#inspector-sheet');
+  if (sheet) {
+    sheet.style.transition = '';
+    sheet.style.transform = '';
+  }
+  $('#inspector-panel')?.classList.remove('hidden');
 }
 
 function closeInspectorSheet() {
-  $('#inspector-panel').classList.add('hidden');
+  const sheet = $('#inspector-sheet');
+  if (sheet) {
+    sheet.style.transition = '';
+    sheet.style.transform = '';
+  }
+  $('#inspector-panel')?.classList.add('hidden');
   if (selectedTokenEl) {
     selectedTokenEl.classList.remove('selected');
     selectedTokenEl = null;
   }
+}
+
+function bindInspectorExampleLinks(rootEl) {
+  rootEl.querySelectorAll('[data-inspect-word]').forEach((el) => {
+    el.onclick = () => {
+      const e = dict.getEntry(el.dataset.inspectWord);
+      if (e) inspectDictionaryEntry(e);
+    };
+  });
+  rootEl.querySelectorAll('[data-inspect-glossary]').forEach((el) => {
+    el.onclick = () => {
+      const gSurf = el.dataset.inspectGlossary;
+      const gl = dict.getGlossary(gSurf);
+      const e = dict.lookupSurface(gSurf, gl?.reading);
+      if (e) {
+        inspectDictionaryEntry(e, gl);
+      } else if (gl) {
+        const body = $('#inspector-body');
+        body.innerHTML = `
+          <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
+            <div class="badge-row" style="margin-top:0;"><span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span></div>
+            <div style="font-size:20px;font-weight:700;">${esc(gl.surface)} <span class="muted-sm">(${esc(gl.reading)})</span></div>
+            <div style="margin-top:6px;font-size:15px;line-height:1.45;">${esc(gl.meaning_ru)}</div>
+            ${gl.note_ru ? `<div class="muted-sm" style="margin-top:4px;">${esc(gl.note_ru)}</div>` : ''}
+          </div>
+          ${buildWordDecompositionHtml(gl.surface, gl.reading)}
+        `;
+        body.scrollTop = 0;
+        openInspectorSheet();
+        bindKanjiButtons(body);
+        bindInspectorExampleLinks(body);
+      }
+    };
+  });
+}
+
+function inspectSingleKanji(ch) {
+  const body = $('#inspector-body');
+  body.innerHTML = buildKanjiBreakdownHtml(ch, '', true, { excludeWord: ch, collapseExamples: false });
+  body.scrollTop = 0;
+  openInspectorSheet();
+  bindKanjiButtons(body);
+  bindInspectorExampleLinks(body);
 }
 
 async function inspectToken(pIdx, tIdx, spanEl) {
@@ -552,6 +748,17 @@ async function inspectToken(pIdx, tIdx, spanEl) {
 
   const wKey = getWordKey(tok, entry);
   const wState = wordStates.get(wKey);
+
+  const history = dict.findPriorNovelOccurrences(currentChapter, pIdx, tok, entry);
+  const ctxAnalysis = analyzeWordContext({
+    tok,
+    entry,
+    para,
+    tIdx,
+    idiom,
+    glossary: gl,
+    prevExactOccurrences: history.exactWord
+  });
 
   let html = '';
 
@@ -589,7 +796,7 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     `;
   }
 
-  // 3. Word Header & Meanings
+  // 3. Word Header & Contextual vs General Meanings
   const isKanaGrammarToken = !hasKanji(tok.s) && entry && ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'].includes(entry.pos);
   const dispKanji = isKanaGrammarToken ? tok.s : (entry?.k?.[0] || tok.b || tok.s);
   const dispRead = isKanaGrammarToken ? '' : (entry?.r || tok.r || '');
@@ -617,7 +824,7 @@ async function inspectToken(pIdx, tIdx, spanEl) {
   `;
 
   if (entry) {
-    html += renderWordGlossesHtml(entry, dispKanji);
+    html += renderWordGlossesHtml(entry, dispKanji, ctxAnalysis);
   } else if (!gl && !idiom) {
     const hint = buildKanjiMeaningHint(tok.s);
     html += hint
@@ -625,14 +832,35 @@ async function inspectToken(pIdx, tIdx, spanEl) {
       : `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
   }
 
-  // 4. Hierarchical Word -> Subword -> Kanji Breakdown
+  // 3b. Compound word combination examples (e.g. 大学 -> 魔法大学 / 専門大学)
   const kanjiSource = isKanaGrammarToken
     ? (idiom?.expr || '')
     : (hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || '')));
   const readSource = isKanaGrammarToken
     ? (idiom?.reading || '')
     : (hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || '')));
-  html += buildWordDecompositionHtml(kanjiSource, readSource);
+
+  if (!isKanaGrammarToken && hasKanji(dispKanji) && [...dispKanji].length >= 1 && [...dispKanji].length <= 4) {
+    const wordExamples = dict.getWordCompoundExamples(dispKanji, 4);
+    if (wordExamples.length) {
+      html += `
+        <details class="kanji-all-readings" style="margin:6px 0 10px;" open>
+          <summary>Где встречается «${esc(dispKanji)}» (${wordExamples.length})</summary>
+          ${renderExamplesListHtml(wordExamples)}
+        </details>
+      `;
+    }
+  }
+
+  // 3c. Previously seen in the novel (same word or same kanji in other combinations)
+  html += renderNovelHistoryHtml(history, dispKanji);
+
+  // 4. Hierarchical Word -> Subword -> Kanji Breakdown
+  html += buildWordDecompositionHtml(kanjiSource, readSource, {
+    wordMeaningRu: ctxAnalysis.primaryMeaningForKanji,
+    historyByKanji: history.byKanji,
+    excludeWord: kanjiSource
+  });
 
   // 5. Word Mastery Status Strip (moved to bottom, hidden on kana grammar particles)
   const stCur = wState?.status || 'unknown';
@@ -668,7 +896,7 @@ async function inspectToken(pIdx, tIdx, spanEl) {
       const meta = {
         surface: dispKanji,
         reading: dispRead,
-        ru: entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || '',
+        ru: formatRuGloss(entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || ''),
         reg: regKey,
         jlpt: entry?.j || 0
       };
@@ -681,8 +909,8 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     };
   });
 
-  // Bind kanji mastery buttons
   bindKanjiButtons(body);
+  bindInspectorExampleLinks(body);
 
   $('#btn-copy-ctx').onclick = () => {
     navigator.clipboard?.writeText(paraPlain);
@@ -708,15 +936,24 @@ async function inspectToken(pIdx, tIdx, spanEl) {
   };
 }
 
-function inspectDictionaryEntry(entry) {
+function inspectDictionaryEntry(entry, gl = null) {
   const body = $('#inspector-body');
   const regMeta = REGISTER_META[entry.reg] || REGISTER_META.daily;
   const wKey = entry.id;
   const stCur = wordStates.get(wKey)?.status || 'unknown';
   const surf = entry.k?.[0] || entry.r;
   const glosses = entry.ru?.length ? entry.ru : [];
+  const wordExamples = hasKanji(surf) && [...surf].length <= 4 ? dict.getWordCompoundExamples(surf, 4) : [];
+  const wordMeanStr = glosses.map(formatRuGloss).join('; ');
 
   body.innerHTML = `
+    ${gl ? `
+      <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
+        <div class="badge-row" style="margin-top:0;"><span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span></div>
+        <div style="font-size:17px;font-weight:700;">${esc(gl.surface)} (${esc(gl.reading)})</div>
+        <div style="margin-top:4px;font-size:14px;">${esc(gl.meaning_ru)}</div>
+      </div>
+    ` : ''}
     <div class="insp-word-surf">${esc(surf)}</div>
     ${entry.k?.length ? `<div class="insp-word-read">${esc(entry.r)}</div>` : ''}
     <div class="badge-row">
@@ -726,16 +963,24 @@ function inspectDictionaryEntry(entry) {
     </div>
     <div class="advice-line">${esc(regMeta.advice)}</div>
     ${renderWordGlossesHtml(entry, surf)}
-    ${buildWordDecompositionHtml(surf, entry.r)}
+    ${wordExamples.length ? `
+      <details class="kanji-all-readings" style="margin:6px 0 10px;" open>
+        <summary>Где встречается «${esc(surf)}» (${wordExamples.length})</summary>
+        ${renderExamplesListHtml(wordExamples)}
+      </details>
+    ` : ''}
+    ${buildWordDecompositionHtml(surf, entry.r, { wordMeaningRu: wordMeanStr, excludeWord: surf })}
     ${buildWordMasterySectionHtml(stCur)}
   `;
+  body.scrollTop = 0;
   openInspectorSheet();
   bindKanjiButtons(body);
+  bindInspectorExampleLinks(body);
   body.querySelectorAll('[data-word-st]').forEach((btn) => {
     btn.onclick = async () => {
       const nextSt = btn.dataset.wordSt;
       const upd = await setWordState(wKey, nextSt, {
-        surface: surf, reading: entry.r, ru: glosses[0] || '', reg: entry.reg, jlpt: entry.j || 0
+        surface: surf, reading: entry.r, ru: formatRuGloss(glosses[0] || ''), reg: entry.reg, jlpt: entry.j || 0
       });
       if (upd) wordStates.set(wKey, upd);
       else wordStates.delete(wKey);
@@ -873,7 +1118,7 @@ function renderStudyView() {
       html += hits.words.map((w) => {
         const reg = REGISTER_META[w.reg] || REGISTER_META.daily;
         const surf = w.k?.[0] || w.r;
-        const g = w.ru?.length ? w.ru.join('; ') : buildKanjiMeaningHint(surf);
+        const g = w.ru?.length ? w.ru.map(formatRuGloss).join('; ') : buildKanjiMeaningHint(surf);
         return `
           <div class="study-item" data-inspect-word="${esc(w.id)}">
             <div><strong>${esc(surf)}</strong> <span class="muted-sm">${esc(w.k?.length ? w.r : '')}</span>
@@ -893,11 +1138,7 @@ function renderStudyView() {
       };
     });
     resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
-      el.onclick = () => {
-        const ch = el.dataset.inspectKanji;
-        $('#inspector-body').innerHTML = buildKanjiBreakdownHtml(ch, '');
-        openInspectorSheet();
-      };
+      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji);
     });
     return;
   }
@@ -945,10 +1186,7 @@ function renderStudyView() {
       }).join('')
       : `<div class="card muted-sm">Пока нет сохранённых кандзи. Нажимайте «+ Учить» внутри карточки кандзи.</div>`;
     resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
-      el.onclick = () => {
-        $('#inspector-body').innerHTML = buildKanjiBreakdownHtml(el.dataset.inspectKanji, '');
-        openInspectorSheet();
-      };
+      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji);
     });
     return;
   }
@@ -1011,11 +1249,16 @@ function renderStudyView() {
 }
 
 function switchView(name) {
+  const main = $('.main-area');
+  if (main) main.dataset.view = name;
   $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${name}`));
   $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.nav === name));
+  if (window.innerWidth < 1024 || (name !== 'reader' && name !== 'study')) {
+    closeInspectorSheet();
+  }
   if (name === 'library') renderLibrary();
   if (name === 'study') renderStudyView();
-  if (name !== 'reader') $('#quick-style-pop').classList.add('hidden');
+  if (name !== 'reader') $('#quick-style-pop')?.classList.add('hidden');
 }
 
 function wireEvents() {
@@ -1023,18 +1266,79 @@ function wireEvents() {
   $$('.nav-btn').forEach((b) => {
     b.onclick = () => switchView(b.dataset.nav);
   });
-  $('#btn-back-lib').onclick = () => switchView('library');
+  if ($('#btn-back-lib')) $('#btn-back-lib').onclick = () => switchView('library');
 
   // Reader Word Tap
-  $('#reader-content').addEventListener('click', (ev) => {
+  $('#reader-content')?.addEventListener('click', (ev) => {
     const tokEl = ev.target.closest('.tok');
     if (!tokEl) return;
     inspectToken(Number(tokEl.dataset.pIdx), Number(tokEl.dataset.tIdx), tokEl);
   });
 
-  // Inspector Close
-  $('#inspector-backdrop').onclick = closeInspectorSheet;
-  $('#sheet-handle').onclick = closeInspectorSheet;
+  // Inspector Close (backdrop, drag bar tap, big close X button, Escape, and touch swipe-down)
+  if ($('#inspector-backdrop')) $('#inspector-backdrop').onclick = closeInspectorSheet;
+  if ($('#sheet-drag-zone')) $('#sheet-drag-zone').onclick = closeInspectorSheet;
+  if ($('#btn-close-sheet')) $('#btn-close-sheet').onclick = closeInspectorSheet;
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      closeInspectorSheet();
+      $('#quick-style-pop')?.classList.add('hidden');
+    }
+  });
+
+  const sheet = $('#inspector-sheet');
+  const handle = $('#sheet-handle');
+  const inspBody = $('#inspector-body');
+  if (sheet && handle) {
+    let startY = 0;
+    let curDy = 0;
+    let startAt = 0;
+    let dragging = false;
+
+    const onStart = (y, fromBody) => {
+      if (window.innerWidth >= 1024) return;
+      if (fromBody && inspBody && inspBody.scrollTop > 4) return;
+      startY = y;
+      curDy = 0;
+      startAt = Date.now();
+      dragging = true;
+    };
+    const onMove = (y, ev) => {
+      if (!dragging) return;
+      const dy = y - startY;
+      if (dy > 4) {
+        curDy = dy;
+        sheet.style.transition = 'none';
+        sheet.style.transform = `translateY(${dy}px)`;
+        if (ev.cancelable) ev.preventDefault();
+      } else if (dy < -8 && curDy === 0) {
+        dragging = false;
+      }
+    };
+    const onEnd = () => {
+      if (!dragging) return;
+      dragging = false;
+      const elapsed = Date.now() - startAt;
+      if (curDy > 72 || (curDy > 32 && elapsed < 260)) {
+        closeInspectorSheet();
+      } else if (curDy > 0) {
+        sheet.style.transition = 'transform 0.18s ease';
+        sheet.style.transform = '';
+      }
+    };
+
+    handle.addEventListener('touchstart', (e) => onStart(e.touches[0].clientY, false), { passive: true });
+    handle.addEventListener('touchmove', (e) => onMove(e.touches[0].clientY, e), { passive: false });
+    handle.addEventListener('touchend', onEnd);
+    handle.addEventListener('touchcancel', onEnd);
+
+    if (inspBody) {
+      inspBody.addEventListener('touchstart', (e) => onStart(e.touches[0].clientY, true), { passive: true });
+      inspBody.addEventListener('touchmove', (e) => onMove(e.touches[0].clientY, e), { passive: false });
+      inspBody.addEventListener('touchend', onEnd);
+      inspBody.addEventListener('touchcancel', onEnd);
+    }
+  }
 
   // Quick Furigana Cycle
   $('#btn-furigana-cycle').onclick = () => {
@@ -1234,8 +1538,18 @@ function wireEvents() {
 
 async function boot() {
   if ('serviceWorker' in navigator) {
+    const hadController = Boolean(navigator.serviceWorker.controller);
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (hadController && !window.__reloadedForSw) {
+        window.__reloadedForSw = true;
+        location.reload();
+      }
+    });
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
+
+  const mainArea = $('.main-area');
+  if (mainArea) mainArea.dataset.view = 'reader';
 
   settings = await loadSettings();
   wordStates = await getAllWordStates();

@@ -1,4 +1,5 @@
-import { compileIdiomMatchers, katakanaToHiragana, hasKanji } from './jp-analyzer.js';
+import { compileIdiomMatchers, katakanaToHiragana, hasKanji, extractKanjiChars } from './jp-analyzer.js';
+import { formatRuGloss } from './context-helper.js';
 
 /**
  * Fetches JSON or gzipped JSON cleanly regardless of server Content-Encoding headers.
@@ -27,6 +28,7 @@ export class DictionaryStore {
     this.entries = [];
     this.byId = new Map();
     this.bySurface = new Map();
+    this.kanjiToEntries = new Map();
     this.kanjiMap = {};
     this.radicalsRu = {};
     this.idiomsDb = [];
@@ -34,6 +36,25 @@ export class DictionaryStore {
     this.glossaryList = [];
     this.glossaryMap = new Map();
     this.manifest = null;
+    this.novelHistory = null;
+  }
+
+  buildKanjiIndex() {
+    this.kanjiToEntries.clear();
+    for (const e of this.entries) {
+      if (!e.ru?.length || (!e.c && !e.j)) continue;
+      const primary = e.k?.[0];
+      if (!primary || !hasKanji(primary)) continue;
+      const chars = new Set(extractKanjiChars(primary));
+      for (const ch of chars) {
+        let arr = this.kanjiToEntries.get(ch);
+        if (!arr) {
+          arr = [];
+          this.kanjiToEntries.set(ch, arr);
+        }
+        arr.push(e);
+      }
+    }
   }
 
   async init(onProgress = () => {}) {
@@ -50,9 +71,13 @@ export class DictionaryStore {
     for (const g of glossaryList) this.glossaryMap.set(g.surface, g);
 
     onProgress(48, 'Распаковка базы кандзи и чтений...');
-    const kanjiPayload = await fetchMaybeGzipJson('./data/kanji-db.json.gz');
+    const [kanjiPayload, novelHistory] = await Promise.all([
+      fetchMaybeGzipJson('./data/kanji-db.json.gz'),
+      fetchMaybeGzipJson('./data/novel-history.json.gz').catch(() => null)
+    ]);
     this.kanjiMap = kanjiPayload.kanji || {};
     this.radicalsRu = kanjiPayload.radicals || {};
+    this.novelHistory = novelHistory || null;
 
     onProgress(75, 'Распаковка японско-русского словаря...');
     const dictEntries = await fetchMaybeGzipJson('./data/dict-core.json.gz');
@@ -74,6 +99,7 @@ export class DictionaryStore {
       addSurf(e.r);
       for (const rf of e.ra || []) addSurf(rf);
     }
+    this.buildKanjiIndex();
     onProgress(100, 'Готово');
   }
 
@@ -167,5 +193,251 @@ export class DictionaryStore {
     const words = [...exactWords, ...partialWords].slice(0, limit);
 
     return { words, kanji: kanjiHits, idioms: idiomHits };
+  }
+
+  /**
+   * Returns real Japanese compound words & MT glossary terms containing `word`
+   * (e.g. 大学 -> ラノア魔法大学, 魔法大学, 専門大学, 大学院, 大学生).
+   */
+  getWordCompoundExamples(word, limit = 5) {
+    if (!word || word.length < 1 || !hasKanji(word)) return [];
+    const seen = new Set([word]);
+    const cands = [];
+
+    for (const g of this.glossaryList) {
+      if (g.surface && g.surface.length > word.length && g.surface.includes(word) && !seen.has(g.surface)) {
+        seen.add(g.surface);
+        cands.push({
+          id: '',
+          glossary: g.surface,
+          surface: g.surface,
+          reading: g.reading || '',
+          meaning: String(g.meaning_ru || '').split(/[.;—]/)[0].trim().slice(0, 72),
+          jlpt: 0,
+          isGlossary: true,
+          score: 120 - g.surface.length
+        });
+      }
+    }
+
+    for (const e of this.entries) {
+      if (!e.ru?.length || e.reg === 'archaic') continue;
+      const surf = e.k?.[0];
+      if (!surf || surf.length <= word.length || !surf.includes(word) || seen.has(surf)) continue;
+      if (surf.length > word.length + 6) continue;
+      seen.add(surf);
+      const inNovelBoost = this.novelHistory?.words?.[surf] ? 22 : 0;
+      const sc =
+        (e.c ? 50 : 0) +
+        (e.j ? e.j * 6 : 0) +
+        inNovelBoost -
+        (surf.length - word.length) * 4;
+      cands.push({
+        id: e.id,
+        glossary: '',
+        surface: surf,
+        reading: e.r || '',
+        meaning: formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 72),
+        jlpt: e.j || 0,
+        isGlossary: false,
+        score: sc
+      });
+    }
+
+    cands.sort((a, b) => b.score - a.score);
+    return cands.slice(0, limit);
+  }
+
+  /**
+   * Returns common Russian-glossed words demonstrating a single kanji `kanjiChar`,
+   * preferring words using `activeReading` plus key everyday compounds.
+   */
+  getKanjiCompoundExamples(kanjiChar, excludeWord = '', activeReading = '', limit = 4) {
+    if (!kanjiChar) return [];
+    if (!this.kanjiToEntries.size && this.entries.length) {
+      this.buildKanjiIndex();
+    }
+    const pool = this.kanjiToEntries.get(kanjiChar) || [];
+    const normActive = katakanaToHiragana(activeReading || '').replace(/^-|-$/g, '').split('.')[0];
+    const seen = new Set(excludeWord ? [excludeWord] : []);
+    const sameReadList = [];
+    const otherList = [];
+
+    for (const e of pool) {
+      if (!e.ru?.length || e.reg === 'archaic') continue;
+      const surf = e.k?.[0];
+      if (!surf || seen.has(surf) || surf === kanjiChar && !e.c) continue;
+      if ([...surf].length > 5) continue;
+      seen.add(surf);
+
+      const eHira = katakanaToHiragana(e.r || '');
+      const sameReading = Boolean(normActive && normActive.length >= 1 && eHira.includes(normActive));
+      const inNovelBoost = this.novelHistory?.words?.[surf] ? 18 : 0;
+      const lenBonus = [...surf].length === 2 ? 12 : ([...surf].length <= 3 ? 8 : 0);
+      const sc = (e.c ? 40 : 0) + (e.j ? e.j * 5 : 0) + inNovelBoost + lenBonus;
+
+      const item = {
+        id: e.id,
+        surface: surf,
+        reading: e.r || '',
+        meaning: formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 68),
+        jlpt: e.j || 0,
+        sameReading,
+        score: sc
+      };
+      if (sameReading) sameReadList.push(item);
+      else otherList.push(item);
+    }
+
+    sameReadList.sort((a, b) => b.score - a.score);
+    otherList.sort((a, b) => b.score - a.score);
+
+    const out = [];
+    const maxSame = Math.min(sameReadList.length, otherList.length ? Math.max(2, limit - 1) : limit);
+    out.push(...sameReadList.slice(0, maxSame));
+    for (const o of otherList) {
+      if (out.length >= limit) break;
+      out.push(o);
+    }
+    if (out.length < limit) {
+      for (const s of sameReadList.slice(maxSame)) {
+        if (out.length >= limit) break;
+        out.push(s);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Finds earlier sentences in the current chapter and previous chapters
+   * using either the exact same word or the same kanji in different combinations.
+   */
+  findPriorNovelOccurrences(currentChapter, pIdx, tok, entry) {
+    const wordBase = tok?.b || tok?.s || '';
+    const targetKanji = extractKanjiChars(wordBase);
+    const exactWord = [];
+    const byKanji = new Map();
+    const seenKanjiWords = new Map();
+    for (const ch of targetKanji) {
+      byKanji.set(ch, []);
+      seenKanjiWords.set(ch, new Set([wordBase]));
+    }
+    if (!wordBase || !currentChapter?.paragraphs) {
+      return { exactWord, byKanji };
+    }
+
+    const makeLiveSnippet = (para, surf) => {
+      const full = (para?.t || []).map((x) => x.s).join('');
+      if (full.length <= 54) return full;
+      const idx = surf ? full.indexOf(surf) : -1;
+      if (idx < 0) return `${full.slice(0, 52)}…`;
+      const pad = Math.floor((54 - surf.length) / 2);
+      let start = Math.max(0, idx - Math.max(8, pad));
+      let end = Math.min(full.length, start + 54);
+      if (end === full.length) start = Math.max(0, end - 54);
+      return `${start > 0 ? '…' : ''}${full.slice(start, end)}${end < full.length ? '…' : ''}`;
+    };
+
+    const meaningShortFor = (dictId, surf) => {
+      const e = dictId ? this.getEntry(dictId) : this.lookupSurface(surf);
+      if (!e?.ru?.length) return '';
+      return formatRuGloss(e.ru[0]).split(/[.;]/)[0].trim().slice(0, 56);
+    };
+
+    // 1. Scan strictly earlier paragraphs in the currently open chapter (newest first)
+    for (let pi = pIdx - 1; pi >= 0; pi--) {
+      const para = currentChapter.paragraphs[pi];
+      if (!para?.t) continue;
+      for (const t of para.t) {
+        if (t.p) continue;
+        const tb = t.b || t.s;
+        if (!tb) continue;
+
+        if (tb === wordBase && exactWord.length < 2) {
+          if (!exactWord.some((x) => x.pIdx === pi && x.chIdx === -1)) {
+            exactWord.push({
+              chIdx: -1,
+              pIdx: pi,
+              where: `ранее в этой главе (абз. ${pi + 1})`,
+              snippet: makeLiveSnippet(para, t.s),
+              word: tb,
+              reading: t.r || this.getEntry(t.d)?.r || '',
+              dictId: t.d || ''
+            });
+          }
+        } else if (tb !== wordBase && hasKanji(tb)) {
+          const tChars = extractKanjiChars(tb);
+          for (const kch of targetKanji) {
+            if (!tChars.includes(kch)) continue;
+            const list = byKanji.get(kch);
+            const seenW = seenKanjiWords.get(kch);
+            if (list.length < 3 && !seenW.has(tb)) {
+              seenW.add(tb);
+              list.push({
+                chIdx: -1,
+                pIdx: pi,
+                where: `ранее в этой главе (абз. ${pi + 1})`,
+                snippet: makeLiveSnippet(para, t.s),
+                word: tb,
+                reading: t.r || this.getEntry(t.d)?.r || '',
+                dictId: t.d || '',
+                meaningShort: meaningShortFor(t.d, tb)
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Scan earlier chapters via prebuilt novel-history.json.gz
+    if (this.novelHistory?.chapters?.length) {
+      const curChIdx = this.novelHistory.chapters.findIndex((c) => c.id === currentChapter.id);
+      if (curChIdx > 0) {
+        const formatHistWhere = (occChIdx, occPIdx) => {
+          const chMeta = this.novelHistory.chapters[occChIdx];
+          const chNum = occChIdx + 1;
+          const shortTitle = chMeta?.ep ? `гл. ${chNum} (эп. ${chMeta.ep})` : (chMeta?.id || `гл. ${chNum}`);
+          return `${shortTitle}, абз. ${occPIdx + 1}`;
+        };
+
+        const wordOccs = (this.novelHistory.words?.[wordBase] || []).filter((o) => o[0] < curChIdx);
+        for (let i = wordOccs.length - 1; i >= 0 && exactWord.length < 3; i--) {
+          const [occCh, occP, sIdx, occR, occD] = wordOccs[i];
+          exactWord.push({
+            chIdx: occCh,
+            pIdx: occP,
+            where: formatHistWhere(occCh, occP),
+            snippet: this.novelHistory.snippets?.[sIdx] || '',
+            word: wordBase,
+            reading: occR || this.getEntry(occD)?.r || '',
+            dictId: occD || ''
+          });
+        }
+
+        for (const kch of targetKanji) {
+          const list = byKanji.get(kch);
+          const seenW = seenKanjiWords.get(kch);
+          if (list.length >= 3) continue;
+          const kOccs = (this.novelHistory.kanji?.[kch] || []).filter((o) => o[0] < curChIdx);
+          for (let i = kOccs.length - 1; i >= 0 && list.length < 3; i--) {
+            const [occCh, occP, occWord, occR, occD, sIdx] = kOccs[i];
+            if (seenW.has(occWord)) continue;
+            seenW.add(occWord);
+            list.push({
+              chIdx: occCh,
+              pIdx: occP,
+              where: formatHistWhere(occCh, occP),
+              snippet: this.novelHistory.snippets?.[sIdx] || '',
+              word: occWord,
+              reading: occR || this.getEntry(occD)?.r || '',
+              dictId: occD || '',
+              meaningShort: meaningShortFor(occD, occWord)
+            });
+          }
+        }
+      }
+    }
+
+    return { exactWord, byKanji };
   }
 }

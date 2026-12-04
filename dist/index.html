@@ -79,30 +79,14 @@
     </div>
 
     <!-- Main Content Views -->
-    <main class="main-area">
-      <!-- 1. READER VIEW + DESKTOP SIDE INSPECTOR -->
+    <main class="main-area" data-view="reader">
+      <!-- 1. READER VIEW -->
       <section id="view-reader" class="view active reader-layout">
         <div id="reader-scroll" class="reader-scroll">
           <div id="reader-chapter-head" class="chapter-head"></div>
           <article id="reader-content" class="reader-content" lang="ja"></article>
           <div id="reader-chapter-nav" class="chapter-footer-nav"></div>
         </div>
-
-        <!-- Word / Idiom / Kanji Inspector (Bottom Sheet on mobile, Side Panel on desktop) -->
-        <aside id="inspector-panel" class="inspector-panel hidden" aria-live="polite">
-          <div id="inspector-backdrop" class="inspector-backdrop"></div>
-          <div class="inspector-sheet" id="inspector-sheet">
-            <div class="sheet-handle-bar" id="sheet-handle">
-              <div class="sheet-pill"></div>
-            </div>
-            <div id="inspector-body" class="inspector-body">
-              <div class="inspector-empty">
-                <div class="empty-kanji">漢</div>
-                <p>Нажмите на любое японское слово или идиому в тексте, чтобы увидеть разбор по кандзи, редкость чтений и практическую ценность.</p>
-              </div>
-            </div>
-          </div>
-        </aside>
       </section>
 
       <!-- 2. LIBRARY VIEW -->
@@ -240,6 +224,25 @@
           </div>
         </div>
       </section>
+
+      <!-- Word / Idiom / Kanji Inspector (Bottom Sheet on mobile, Side Panel on desktop) -->
+      <aside id="inspector-panel" class="inspector-panel hidden" aria-live="polite">
+        <div id="inspector-backdrop" class="inspector-backdrop"></div>
+        <div class="inspector-sheet" id="inspector-sheet">
+          <div class="sheet-header" id="sheet-handle">
+            <div class="sheet-drag-zone" id="sheet-drag-zone" title="Свернуть" aria-label="Свернуть окно подробностей">
+              <div class="sheet-pill"></div>
+            </div>
+            <button type="button" class="sheet-close-btn" id="btn-close-sheet" title="Закрыть" aria-label="Закрыть подробности">✕</button>
+          </div>
+          <div id="inspector-body" class="inspector-body">
+            <div class="inspector-empty">
+              <div class="empty-kanji">漢</div>
+              <p>Нажмите на любое японское слово или идиому в тексте, чтобы увидеть разбор по кандзи, редкость чтений и практическую ценность.</p>
+            </div>
+          </div>
+        </div>
+      </aside>
     </main>
 
     <!-- Mobile Bottom Navigation -->
