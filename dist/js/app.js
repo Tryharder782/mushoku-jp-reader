@@ -43,6 +43,7 @@ let scrollMap = {};
 let importedBooks = [];
 let currentChapter = null;
 let selectedTokenEl = null;
+let inspectorStack = [];
 let studyTab = 'search';
 let flashIndex = 0;
 let flashFlipped = false;
@@ -459,6 +460,7 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
   const alignedByIdx = new Map();
   aligned.forEach((a, idx) => alignedByIdx.set(idx, a));
   const collapseKanjiExamples = options.collapseExamples ?? (kChars.length >= 3);
+  const showExamplesInsideCard = options.includeExamples !== false;
 
   let html = showSectionHeader
     ? `<div class="kanji-section-title">Разбор по смыслу каждого кандзи (${kChars.length})</div>`
@@ -542,7 +544,7 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
         </div>
         ${kanjiCtx.diffWarning ? `<div class="diff-alert">${kanjiCtx.diffWarning.type === 'reading' ? '⚠' : '⚡'} ${esc(kanjiCtx.diffWarning.text)}</div>` : ''}
         ${activeHtml}
-        ${kanjiExamples.length ? `
+        ${kanjiExamples.length && showExamplesInsideCard ? `
           <details class="kanji-all-readings" ${collapseKanjiExamples ? '' : 'open'}>
             <summary>Примеры слов с «${esc(ch)}» (${kanjiExamples.length})</summary>
             ${renderExamplesListHtml(kanjiExamples)}
@@ -605,7 +607,9 @@ function buildWordDecompositionHtml(wordKanji, wordReading, options = {}) {
     const pRead = p.reading || p.entry?.r || '';
     const pMean = p.entry?.ru?.length ? p.entry.ru.slice(0, 2).map(formatRuGloss).join('; ') : buildKanjiMeaningHint(p.surface);
     const jBadge = p.entry?.j ? `<span class="badge jlpt-${p.entry.j}">N${p.entry.j}</span>` : '';
-    const subWordExamples = [...p.surface].length >= 2 ? dict.getWordCompoundExamples(p.surface, 3) : [];
+    const subWordExamples = options.includeExamples !== false && [...p.surface].length >= 2
+      ? dict.getWordCompoundExamples(p.surface, 3)
+      : [];
 
     html += `
       <div class="subword-group">
@@ -627,7 +631,8 @@ function buildWordDecompositionHtml(wordKanji, wordReading, options = {}) {
           wordMeaningRu: pMean || options.wordMeaningRu || '',
           historyByKanji: options.historyByKanji,
           excludeWord: wordKanji,
-          collapseExamples: true
+          collapseExamples: true,
+          includeExamples: options.includeExamples
         })}
       </div>
     `;
@@ -678,6 +683,7 @@ function openInspectorSheet() {
 }
 
 function closeInspectorSheet() {
+  inspectorStack = [];
   const sheet = $('#inspector-sheet');
   if (sheet) {
     sheet.style.transition = '';
@@ -690,11 +696,69 @@ function closeInspectorSheet() {
   }
 }
 
-function bindInspectorExampleLinks(rootEl) {
+function pushInspectorHistory(restoreFn) {
+  if (typeof restoreFn !== 'function') return;
+  inspectorStack.push(restoreFn);
+  if (inspectorStack.length > 8) inspectorStack.shift();
+}
+
+function getAlignedReadingsMap(wordKanji, wordReading) {
+  const map = new Map();
+  if (!wordKanji || !wordReading) return map;
+  for (const item of alignWordReading(wordKanji, wordReading, dict.kanjiMap)) {
+    if (item.char && !map.has(item.char)) {
+      map.set(item.char, item.baseReading || item.matched || '');
+    }
+  }
+  return map;
+}
+
+function buildExamplesPaneHtml({ mainWord = '', wordReading = '', excludeWord = '' }) {
+  const parts = [];
+  let totalCount = 0;
+
+  if (mainWord && hasKanji(mainWord) && [...mainWord].length >= 1 && [...mainWord].length <= 4) {
+    const wordEx = dict.getWordCompoundExamples(mainWord, 5);
+    if (wordEx.length) {
+      totalCount += wordEx.length;
+      parts.push(`<div class="kanji-section-title" style="margin-top:0;">Где встречается «${esc(mainWord)}» (${wordEx.length})</div>`);
+      parts.push(renderExamplesListHtml(wordEx));
+    }
+  }
+
+  const decomp = mainWord ? decomposeCompoundWord(mainWord, wordReading, dict) : null;
+  if (decomp?.length) {
+    for (const p of decomp) {
+      if (p.type !== 'word' || [...p.surface].length < 2) continue;
+      const subEx = dict.getWordCompoundExamples(p.surface, 3);
+      if (!subEx.length) continue;
+      totalCount += subEx.length;
+      parts.push(`<div class="kanji-section-title">Сочетания с «${esc(p.surface)}» (${subEx.length})</div>`);
+      parts.push(renderExamplesListHtml(subEx));
+    }
+  }
+
+  const uniqChars = [...new Set(extractKanjiChars(mainWord))];
+  const alignedMap = getAlignedReadingsMap(mainWord, wordReading);
+  for (const ch of uniqChars) {
+    const kEx = dict.getKanjiCompoundExamples(ch, excludeWord || mainWord, alignedMap.get(ch) || '', 4);
+    if (!kEx.length) continue;
+    totalCount += kEx.length;
+    parts.push(`<div class="kanji-section-title">Примеры слов с кандзи «${esc(ch)}» (${kEx.length})</div>`);
+    parts.push(renderExamplesListHtml(kEx));
+  }
+
+  return { html: parts.join(''), totalCount };
+}
+
+function bindInspectorExampleLinks(rootEl, restoreSelf = null) {
   rootEl.querySelectorAll('[data-inspect-word]').forEach((el) => {
     el.onclick = () => {
       const e = dict.getEntry(el.dataset.inspectWord);
-      if (e) inspectDictionaryEntry(e);
+      if (e) {
+        pushInspectorHistory(restoreSelf);
+        inspectDictionaryEntry(e, null);
+      }
     };
   });
   rootEl.querySelectorAll('[data-inspect-glossary]').forEach((el) => {
@@ -703,37 +767,144 @@ function bindInspectorExampleLinks(rootEl) {
       const gl = dict.getGlossary(gSurf);
       const e = dict.lookupSurface(gSurf, gl?.reading);
       if (e) {
+        pushInspectorHistory(restoreSelf);
         inspectDictionaryEntry(e, gl);
       } else if (gl) {
-        const body = $('#inspector-body');
-        body.innerHTML = `
-          <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
-            <div class="badge-row" style="margin-top:0;"><span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span></div>
-            <div style="font-size:20px;font-weight:700;">${esc(gl.surface)} <span class="muted-sm">(${esc(gl.reading)})</span></div>
-            <div style="margin-top:6px;font-size:15px;line-height:1.45;">${esc(gl.meaning_ru)}</div>
-            ${gl.note_ru ? `<div class="muted-sm" style="margin-top:4px;">${esc(gl.note_ru)}</div>` : ''}
-          </div>
-          ${buildWordDecompositionHtml(gl.surface, gl.reading)}
-        `;
-        body.scrollTop = 0;
-        openInspectorSheet();
-        bindKanjiButtons(body);
-        bindInspectorExampleLinks(body);
+        pushInspectorHistory(restoreSelf);
+        inspectGlossaryOnly(gl);
       }
     };
   });
 }
 
-function inspectSingleKanji(ch) {
+function renderTabbedInspector({ pinnedMetaHtml, tabs, defaultTab = '', restoreSelf = null, onBind = null }) {
+  const activeTabs = (tabs || []).filter((t) => t && t.html);
+  const pinned = $('#inspector-pinned');
   const body = $('#inspector-body');
-  body.innerHTML = buildKanjiBreakdownHtml(ch, '', true, { excludeWord: ch, collapseExamples: false });
+  if (!body || !activeTabs.length) return;
+
+  const initialId = activeTabs.find((t) => t.id === defaultTab)?.id || activeTabs[0].id;
+
+  if (pinned) {
+    pinned.innerHTML = `
+      <div class="insp-pinned-top">
+        <div class="insp-pinned-main">${pinnedMetaHtml || ''}</div>
+        ${inspectorStack.length > 0 ? `<button type="button" class="insp-back-btn" id="btn-insp-back">← Назад</button>` : ''}
+      </div>
+      ${activeTabs.length > 1 ? `
+        <div class="insp-tabs" role="tablist">
+          ${activeTabs.map((t) => `
+            <button type="button" role="tab" class="insp-tab-btn ${t.id === initialId ? 'active' : ''}" data-insp-tab="${esc(t.id)}" aria-selected="${t.id === initialId ? 'true' : 'false'}">
+              <span>${esc(t.label)}</span>
+              ${t.count ? `<span class="insp-tab-count">${t.count}</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      ` : '<div style="height:8px;"></div>'}
+    `;
+    pinned.classList.remove('hidden');
+  }
+
+  body.innerHTML = activeTabs.map((t) => `
+    <div class="insp-pane ${t.id === initialId ? 'active' : ''}" data-insp-pane="${esc(t.id)}">${t.html}</div>
+  `).join('');
   body.scrollTop = 0;
+
+  const switchInspectorTab = (tabId) => {
+    pinned?.querySelectorAll('[data-insp-tab]').forEach((b) => {
+      const isAct = b.dataset.inspTab === tabId;
+      b.classList.toggle('active', isAct);
+      b.setAttribute('aria-selected', isAct ? 'true' : 'false');
+    });
+    body.querySelectorAll('[data-insp-pane]').forEach((p) => {
+      p.classList.toggle('active', p.dataset.inspPane === tabId);
+    });
+    body.scrollTop = 0;
+  };
+
+  pinned?.querySelectorAll('[data-insp-tab]').forEach((b) => {
+    b.onclick = () => switchInspectorTab(b.dataset.inspTab);
+  });
+  body.querySelectorAll('[data-jump-insp-tab]').forEach((b) => {
+    b.onclick = () => switchInspectorTab(b.dataset.jumpInspTab);
+  });
+  const backBtn = pinned?.querySelector('#btn-insp-back');
+  if (backBtn) {
+    backBtn.onclick = () => {
+      const prevFn = inspectorStack.pop();
+      if (prevFn) prevFn();
+    };
+  }
+
   openInspectorSheet();
   bindKanjiButtons(body);
-  bindInspectorExampleLinks(body);
+  bindInspectorExampleLinks(body, restoreSelf);
+  onBind?.(body, switchInspectorTab);
 }
 
-async function inspectToken(pIdx, tIdx, spanEl) {
+function inspectGlossaryOnly(gl, { resetStack = false } = {}) {
+  if (resetStack) inspectorStack = [];
+  const exPane = buildExamplesPaneHtml({ mainWord: gl.surface, wordReading: gl.reading, excludeWord: gl.surface });
+  const kCount = new Set(extractKanjiChars(gl.surface)).size;
+
+  const pinnedMetaHtml = `
+    <div class="insp-pinned-row">
+      <span class="insp-word-surf">${esc(gl.surface)}</span>
+      ${gl.reading ? `<span class="insp-word-read">${esc(gl.reading)}</span>` : ''}
+    </div>
+    <div class="badge-row">
+      <span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span>
+    </div>
+  `;
+
+  const meaningHtml = `
+    <div class="card" style="border-color:var(--fantasy);margin-bottom:10px;">
+      <div style="font-size:15.5px;line-height:1.5;">${esc(gl.meaning_ru)}</div>
+      ${gl.note_ru ? `<div class="muted-sm" style="margin-top:6px;">${esc(gl.note_ru)}</div>` : ''}
+    </div>
+  `;
+
+  const kanjiHtml = kCount
+    ? buildWordDecompositionHtml(gl.surface, gl.reading, { excludeWord: gl.surface, includeExamples: false })
+    : '';
+
+  renderTabbedInspector({
+    pinnedMetaHtml,
+    defaultTab: 'meaning',
+    restoreSelf: () => inspectGlossaryOnly(gl),
+    tabs: [
+      { id: 'meaning', label: 'Смысл', html: meaningHtml },
+      { id: 'kanji', label: 'Кандзи', count: kCount, html: kanjiHtml },
+      { id: 'examples', label: 'Примеры', count: exPane.totalCount, html: exPane.html }
+    ]
+  });
+}
+
+function inspectSingleKanji(ch, { resetStack = false } = {}) {
+  if (resetStack) inspectorStack = [];
+  const k = dict.getKanji(ch);
+  const exPane = buildExamplesPaneHtml({ mainWord: ch, wordReading: '', excludeWord: ch });
+
+  const pinnedMetaHtml = `
+    <div class="insp-pinned-row">
+      <span class="insp-word-surf">${esc(ch)}</span>
+      ${k?.j ? `<span class="badge jlpt-${k.j}">JLPT N${k.j}</span>` : `<span class="badge">Вне JLPT</span>`}
+    </div>
+  `;
+
+  renderTabbedInspector({
+    pinnedMetaHtml,
+    defaultTab: 'kanji',
+    restoreSelf: () => inspectSingleKanji(ch),
+    tabs: [
+      { id: 'kanji', label: 'Кандзи', html: buildKanjiBreakdownHtml(ch, '', false, { excludeWord: ch, includeExamples: false }) },
+      { id: 'examples', label: 'Примеры', count: exPane.totalCount, html: exPane.html }
+    ]
+  });
+}
+
+async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
+  if (!fromHistory) inspectorStack = [];
   if (selectedTokenEl) selectedTokenEl.classList.remove('selected');
   selectedTokenEl = spanEl;
   if (spanEl) spanEl.classList.add('selected');
@@ -760,13 +931,33 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     prevExactOccurrences: history.exactWord
   });
 
-  let html = '';
+  const isKanaGrammarToken = !hasKanji(tok.s) && entry && ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'].includes(entry.pos);
+  const dispKanji = isKanaGrammarToken ? tok.s : (entry?.k?.[0] || tok.b || tok.s);
+  const dispRead = isKanaGrammarToken ? '' : (entry?.r || tok.r || '');
+  const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
+  const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
+  const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
 
-  // 1. Idiom Banner (if inside an idiom like 俺の息のかかったものばかりだ)
+  const pinnedMetaHtml = `
+    <div class="insp-pinned-row">
+      <span class="insp-word-surf">${esc(dispKanji)}</span>
+      ${dispRead && dispRead !== dispKanji ? `<span class="insp-word-read">${esc(dispRead)}</span>` : ''}
+    </div>
+    ${tok.b && tok.b !== tok.s ? `<div class="insp-deconv">Форма в тексте: <strong>${esc(tok.s)}</strong> ← ${esc(tok.b)}${tok.rs?.length ? ` (${esc(tok.rs.join(' → '))})` : ''}</div>` : ''}
+    <div class="badge-row">
+      ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
+      ${entry ? `<span class="badge">${entry.c ? 'Частое' : 'Нечастое'}</span>` : ''}
+      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
+      ${isRareWriting ? `<span class="badge warn">Редкое чтение/напис.</span>` : ''}
+    </div>
+  `;
+
+  // TAB 1: Meaning (Idiom + Glossary + Contextual vs General + Status)
+  let meaningHtml = '';
   if (idiom) {
     const hasGaToNo = idiom.expr.includes('が') && idiomMatchObj?.surface?.includes('の');
     const regInfo = REGISTER_META[idiom.register] || REGISTER_META.idiom;
-    html += `
+    meaningHtml += `
       <div class="insp-idiom-box">
         <div class="insp-idiom-tag">Устойчивое выражение · 慣用句 (${esc(idiom.jlpt || 'N2')})</div>
         <div class="insp-idiom-title">${esc(idiom.expr)}</div>
@@ -782,101 +973,81 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     `;
   }
 
-  // 2. Glossary Card (Mushoku Tensei lore/characters)
   if (gl) {
-    html += `
-      <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
+    meaningHtml += `
+      <div class="card" style="border-color:var(--fantasy);margin-bottom:10px;">
         <div class="badge-row" style="margin-top:0;">
           <span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span>
         </div>
-        <div style="font-size:18px;font-weight:700;">${esc(gl.surface)} <span class="muted-sm">(${esc(gl.reading)})</span></div>
+        <div style="font-size:17px;font-weight:700;">${esc(gl.surface)} <span class="muted-sm">(${esc(gl.reading)})</span></div>
         <div style="margin-top:6px;font-size:14.5px;line-height:1.45;">${esc(gl.meaning_ru)}</div>
         ${gl.note_ru ? `<div class="muted-sm" style="margin-top:4px;">${esc(gl.note_ru)}</div>` : ''}
       </div>
     `;
   }
 
-  // 3. Word Header & Contextual vs General Meanings
-  const isKanaGrammarToken = !hasKanji(tok.s) && entry && ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'].includes(entry.pos);
-  const dispKanji = isKanaGrammarToken ? tok.s : (entry?.k?.[0] || tok.b || tok.s);
-  const dispRead = isKanaGrammarToken ? '' : (entry?.r || tok.r || '');
-  const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
-  const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
-
-  const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
-
-  html += `
-    <div class="insp-word-head">
-      <div>
-        <div class="insp-word-surf">${esc(dispKanji)}</div>
-        ${dispRead && dispRead !== dispKanji ? `<div class="insp-word-read">${esc(dispRead)}</div>` : ''}
-        ${tok.b && tok.b !== tok.s ? `<div class="insp-deconv">Форма в тексте: <strong>${esc(tok.s)}</strong> ← ${esc(tok.b)}${tok.rs?.length ? ` (${esc(tok.rs.join(' → '))})` : ''}</div>` : ''}
-      </div>
-    </div>
-
-    <div class="badge-row">
-      ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
-      ${entry ? `<span class="badge">${entry.c ? 'Частое слово' : 'Нечастое'}</span>` : ''}
-      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
-      ${isRareWriting ? `<span class="badge warn">Редкое написание / чтение</span>` : ''}
-    </div>
-    <div class="advice-line">${esc(regMeta.advice)}</div>
-  `;
+  meaningHtml += `<div class="advice-line" style="margin-top:0;">${esc(regMeta.advice)}</div>`;
 
   if (entry) {
-    html += renderWordGlossesHtml(entry, dispKanji, ctxAnalysis);
+    meaningHtml += renderWordGlossesHtml(entry, dispKanji, ctxAnalysis);
   } else if (!gl && !idiom) {
     const hint = buildKanjiMeaningHint(tok.s);
-    html += hint
+    meaningHtml += hint
       ? `<p style="font-size:14px;margin:8px 0;">${esc(hint)}</p>`
       : `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
   }
 
-  // 3b. Compound word combination examples (e.g. 大学 -> 魔法大学 / 専門大学)
+  const historyKanjiFlat = [...(history.byKanji?.values() || [])].flat();
+  const historyTotal = (history.exactWord?.length || 0) + historyKanjiFlat.length;
+  if (historyTotal > 0) {
+    const samplePreview = history.exactWord?.[0]
+      ? `повторы слова (${history.exactWord.length})`
+      : historyKanjiFlat.slice(0, 2).map((x) => `${x.word}`).join(', ');
+    meaningHtml += `
+      <button type="button" class="insp-jump-chip" data-jump-insp-tab="history">
+        <span>📖 Ранее в ранобэ: <strong>${esc(samplePreview)}</strong></span>
+        <span>→</span>
+      </button>
+    `;
+  }
+
+  const stCur = wState?.status || 'unknown';
+  if (!isKanaGrammarToken) {
+    meaningHtml += buildWordMasterySectionHtml(stCur);
+  }
+
+  // TAB 2: Kanji & Subword Decomposition
   const kanjiSource = isKanaGrammarToken
     ? (idiom?.expr || '')
     : (hasKanji(dispKanji) ? dispKanji : (hasKanji(tok.s) ? tok.s : (idiom?.expr || '')));
   const readSource = isKanaGrammarToken
     ? (idiom?.reading || '')
     : (hasKanji(dispKanji) ? dispRead : (hasKanji(tok.s) ? tok.r : (idiom?.reading || '')));
+  const kanjiCount = new Set(extractKanjiChars(kanjiSource)).size;
+  const kanjiHtml = kanjiCount
+    ? buildWordDecompositionHtml(kanjiSource, readSource, {
+        wordMeaningRu: ctxAnalysis.primaryMeaningForKanji,
+        historyByKanji: history.byKanji,
+        excludeWord: kanjiSource,
+        includeExamples: false
+      })
+    : '';
 
-  if (!isKanaGrammarToken && hasKanji(dispKanji) && [...dispKanji].length >= 1 && [...dispKanji].length <= 4) {
-    const wordExamples = dict.getWordCompoundExamples(dispKanji, 4);
-    if (wordExamples.length) {
-      html += `
-        <details class="kanji-all-readings" style="margin:6px 0 10px;" open>
-          <summary>Где встречается «${esc(dispKanji)}» (${wordExamples.length})</summary>
-          ${renderExamplesListHtml(wordExamples)}
-        </details>
-      `;
-    }
-  }
+  // TAB 3: Word & Kanji Usage Examples
+  const examplesData = (!isKanaGrammarToken && kanjiCount)
+    ? buildExamplesPaneHtml({ mainWord: kanjiSource, wordReading: readSource, excludeWord: kanjiSource })
+    : { html: '', totalCount: 0 };
 
-  // 3c. Previously seen in the novel (same word or same kanji in other combinations)
-  html += renderNovelHistoryHtml(history, dispKanji);
-
-  // 4. Hierarchical Word -> Subword -> Kanji Breakdown
-  html += buildWordDecompositionHtml(kanjiSource, readSource, {
-    wordMeaningRu: ctxAnalysis.primaryMeaningForKanji,
-    historyByKanji: history.byKanji,
-    excludeWord: kanjiSource
-  });
-
-  // 5. Word Mastery Status Strip (moved to bottom, hidden on kana grammar particles)
-  const stCur = wState?.status || 'unknown';
-  if (!isKanaGrammarToken) {
-    html += buildWordMasterySectionHtml(stCur);
-  }
-
-  // 6. Context Sentence + Optional AI Analysis
+  // TAB 4: Novel Prior Occurrences + Current Sentence + AI Analysis
   const cacheKey = `${currentChapter.id}:${pIdx}:${tok.s}`;
   const cachedAi = await getAiCached(cacheKey);
-
-  html += `
-    <div class="ctx-box">
-      <div class="muted-sm" style="margin-bottom:4px;">Контекст из текста:</div>
+  const historyBlockHtml = renderNovelHistoryHtml(history, dispKanji);
+  const contextHtml = `
+    ${historyBlockHtml}
+    <div class="ctx-box" style="${historyBlockHtml ? '' : 'margin-top:0;'}">
+      <div class="muted-sm" style="margin-bottom:4px;">Текущее предложение:</div>
       <div class="ctx-ja">${esc(paraPlain)}</div>
-      <div class="btn-row" style="margin-top:6px;">
+      <div class="btn-row" style="margin-top:8px;">
         <button class="outline-btn" id="btn-copy-ctx" style="padding:6px 10px;font-size:12px;">Копировать фразу</button>
         <button class="primary-btn" id="btn-ai-explain" style="padding:6px 12px;font-size:12px;">✨ Разбор фразы через ИИ</button>
       </div>
@@ -884,108 +1055,133 @@ async function inspectToken(pIdx, tIdx, spanEl) {
     </div>
   `;
 
-  const body = $('#inspector-body');
-  body.innerHTML = html;
-  body.scrollTop = 0;
-  openInspectorSheet();
+  renderTabbedInspector({
+    pinnedMetaHtml,
+    defaultTab: 'meaning',
+    restoreSelf: () => inspectToken(pIdx, tIdx, selectedTokenEl, { fromHistory: true }),
+    tabs: [
+      { id: 'meaning', label: 'Смысл', html: meaningHtml },
+      { id: 'kanji', label: 'Кандзи', count: kanjiCount, html: kanjiHtml },
+      { id: 'examples', label: 'Примеры', count: examplesData.totalCount, html: examplesData.html },
+      { id: 'history', label: historyTotal ? 'В ранобэ' : 'Контекст', count: historyTotal || 0, html: contextHtml }
+    ],
+    onBind: (body) => {
+      body.querySelectorAll('[data-word-st]').forEach((btn) => {
+        btn.onclick = async () => {
+          const nextSt = btn.dataset.wordSt;
+          const meta = {
+            surface: dispKanji,
+            reading: dispRead,
+            ru: formatRuGloss(entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || ''),
+            reg: regKey,
+            jlpt: entry?.j || 0
+          };
+          const updated = await setWordState(wKey, nextSt, meta);
+          if (updated) wordStates.set(wKey, updated);
+          else wordStates.delete(wKey);
 
-  // Bind word mastery buttons
-  body.querySelectorAll('[data-word-st]').forEach((btn) => {
-    btn.onclick = async () => {
-      const nextSt = btn.dataset.wordSt;
-      const meta = {
-        surface: dispKanji,
-        reading: dispRead,
-        ru: formatRuGloss(entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || ''),
-        reg: regKey,
-        jlpt: entry?.j || 0
-      };
-      const updated = await setWordState(wKey, nextSt, meta);
-      if (updated) wordStates.set(wKey, updated);
-      else wordStates.delete(wKey);
-
-      body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
-      refreshReaderFuriganaAndClasses();
-    };
-  });
-
-  bindKanjiButtons(body);
-  bindInspectorExampleLinks(body);
-
-  $('#btn-copy-ctx').onclick = () => {
-    navigator.clipboard?.writeText(paraPlain);
-    $('#btn-copy-ctx').textContent = '✓ Скопировано';
-  };
-
-  $('#btn-ai-explain').onclick = async () => {
-    const out = $('#ai-output');
-    out.classList.remove('hidden');
-    out.textContent = 'Запрос к ИИ...';
-    try {
-      const answer = await explainSentenceWithLLM({
-        sentence: paraPlain,
-        targetWord: `${dispKanji} (${dispRead})`,
-        idiom,
-        settings
+          body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
+          refreshReaderFuriganaAndClasses();
+        };
       });
-      out.textContent = answer;
-      await setAiCached(cacheKey, answer);
-    } catch (err) {
-      out.textContent = `Ошибка: ${err.message}\nНастройте API-ключ во вкладке «Настройки».`;
+
+      const copyBtn = body.querySelector('#btn-copy-ctx');
+      if (copyBtn) {
+        copyBtn.onclick = () => {
+          navigator.clipboard?.writeText(paraPlain);
+          copyBtn.textContent = '✓ Скопировано';
+        };
+      }
+
+      const aiBtn = body.querySelector('#btn-ai-explain');
+      if (aiBtn) {
+        aiBtn.onclick = async () => {
+          const out = body.querySelector('#ai-output');
+          if (!out) return;
+          out.classList.remove('hidden');
+          out.textContent = 'Запрос к ИИ...';
+          try {
+            const answer = await explainSentenceWithLLM({
+              sentence: paraPlain,
+              targetWord: `${dispKanji} (${dispRead})`,
+              idiom,
+              settings
+            });
+            out.textContent = answer;
+            await setAiCached(cacheKey, answer);
+          } catch (err) {
+            out.textContent = `Ошибка: ${err.message}\nНастройте API-ключ во вкладке «Настройки».`;
+          }
+        };
+      }
     }
-  };
+  });
 }
 
-function inspectDictionaryEntry(entry, gl = null) {
-  const body = $('#inspector-body');
+function inspectDictionaryEntry(entry, gl = null, { resetStack = false } = {}) {
+  if (resetStack) inspectorStack = [];
   const regMeta = REGISTER_META[entry.reg] || REGISTER_META.daily;
   const wKey = entry.id;
   const stCur = wordStates.get(wKey)?.status || 'unknown';
   const surf = entry.k?.[0] || entry.r;
   const glosses = entry.ru?.length ? entry.ru : [];
-  const wordExamples = hasKanji(surf) && [...surf].length <= 4 ? dict.getWordCompoundExamples(surf, 4) : [];
   const wordMeanStr = glosses.map(formatRuGloss).join('; ');
+  const kCount = new Set(extractKanjiChars(surf)).size;
 
-  body.innerHTML = `
+  const pinnedMetaHtml = `
+    <div class="insp-pinned-row">
+      <span class="insp-word-surf">${esc(surf)}</span>
+      ${entry.k?.length ? `<span class="insp-word-read">${esc(entry.r)}</span>` : ''}
+    </div>
+    <div class="badge-row">
+      ${entry.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
+      <span class="badge">${entry.c ? 'Частое' : 'Нечастое'}</span>
+      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
+    </div>
+  `;
+
+  const meaningHtml = `
     ${gl ? `
-      <div class="card" style="border-color:var(--fantasy);margin-bottom:12px;">
+      <div class="card" style="border-color:var(--fantasy);margin-bottom:10px;">
         <div class="badge-row" style="margin-top:0;"><span class="badge reg-fantasy">Mushoku Tensei · ${esc(gl.category)}</span></div>
         <div style="font-size:17px;font-weight:700;">${esc(gl.surface)} (${esc(gl.reading)})</div>
         <div style="margin-top:4px;font-size:14px;">${esc(gl.meaning_ru)}</div>
       </div>
     ` : ''}
-    <div class="insp-word-surf">${esc(surf)}</div>
-    ${entry.k?.length ? `<div class="insp-word-read">${esc(entry.r)}</div>` : ''}
-    <div class="badge-row">
-      ${entry.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
-      <span class="badge">${entry.c ? 'Частое слово' : 'Нечастое'}</span>
-      <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
-    </div>
-    <div class="advice-line">${esc(regMeta.advice)}</div>
+    <div class="advice-line" style="margin-top:0;">${esc(regMeta.advice)}</div>
     ${renderWordGlossesHtml(entry, surf)}
-    ${wordExamples.length ? `
-      <details class="kanji-all-readings" style="margin:6px 0 10px;" open>
-        <summary>Где встречается «${esc(surf)}» (${wordExamples.length})</summary>
-        ${renderExamplesListHtml(wordExamples)}
-      </details>
-    ` : ''}
-    ${buildWordDecompositionHtml(surf, entry.r, { wordMeaningRu: wordMeanStr, excludeWord: surf })}
     ${buildWordMasterySectionHtml(stCur)}
   `;
-  body.scrollTop = 0;
-  openInspectorSheet();
-  bindKanjiButtons(body);
-  bindInspectorExampleLinks(body);
-  body.querySelectorAll('[data-word-st]').forEach((btn) => {
-    btn.onclick = async () => {
-      const nextSt = btn.dataset.wordSt;
-      const upd = await setWordState(wKey, nextSt, {
-        surface: surf, reading: entry.r, ru: formatRuGloss(glosses[0] || ''), reg: entry.reg, jlpt: entry.j || 0
+
+  const kanjiHtml = kCount
+    ? buildWordDecompositionHtml(surf, entry.r, { wordMeaningRu: wordMeanStr, excludeWord: surf, includeExamples: false })
+    : '';
+  const examplesData = kCount
+    ? buildExamplesPaneHtml({ mainWord: surf, wordReading: entry.r, excludeWord: surf })
+    : { html: '', totalCount: 0 };
+
+  renderTabbedInspector({
+    pinnedMetaHtml,
+    defaultTab: 'meaning',
+    restoreSelf: () => inspectDictionaryEntry(entry, gl),
+    tabs: [
+      { id: 'meaning', label: 'Смысл', html: meaningHtml },
+      { id: 'kanji', label: 'Кандзи', count: kCount, html: kanjiHtml },
+      { id: 'examples', label: 'Примеры', count: examplesData.totalCount, html: examplesData.html }
+    ],
+    onBind: (body) => {
+      body.querySelectorAll('[data-word-st]').forEach((btn) => {
+        btn.onclick = async () => {
+          const nextSt = btn.dataset.wordSt;
+          const upd = await setWordState(wKey, nextSt, {
+            surface: surf, reading: entry.r, ru: formatRuGloss(glosses[0] || ''), reg: entry.reg, jlpt: entry.j || 0
+          });
+          if (upd) wordStates.set(wKey, upd);
+          else wordStates.delete(wKey);
+          body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
+        };
       });
-      if (upd) wordStates.set(wKey, upd);
-      else wordStates.delete(wKey);
-      body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
-    };
+    }
   });
 }
 
@@ -1134,11 +1330,11 @@ function renderStudyView() {
     resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
       el.onclick = () => {
         const e = dict.getEntry(el.dataset.inspectWord);
-        if (e) inspectDictionaryEntry(e);
+        if (e) inspectDictionaryEntry(e, null, { resetStack: true });
       };
     });
     resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
-      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji);
+      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji, { resetStack: true });
     });
     return;
   }
@@ -1164,7 +1360,7 @@ function renderStudyView() {
     resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
       el.onclick = () => {
         const e = dict.getEntry(el.dataset.inspectWord);
-        if (e) inspectDictionaryEntry(e);
+        if (e) inspectDictionaryEntry(e, null, { resetStack: true });
       };
     });
     return;
@@ -1186,7 +1382,7 @@ function renderStudyView() {
       }).join('')
       : `<div class="card muted-sm">Пока нет сохранённых кандзи. Нажимайте «+ Учить» внутри карточки кандзи.</div>`;
     resBox.querySelectorAll('[data-inspect-kanji]').forEach((el) => {
-      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji);
+      el.onclick = () => inspectSingleKanji(el.dataset.inspectKanji, { resetStack: true });
     });
     return;
   }

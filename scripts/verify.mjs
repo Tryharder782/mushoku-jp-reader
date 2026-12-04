@@ -279,10 +279,11 @@ async function main() {
   // Note 3 & 4 DOM/CSS structural checks
   const distHtml = fs.readFileSync(path.join(DIST, 'index.html'), 'utf8');
   const distCss = fs.readFileSync(path.join(DIST, 'css/app.css'), 'utf8');
-  assert(distHtml.includes('id="btn-close-sheet"') && distHtml.includes('id="sheet-drag-zone"'), 'Expected accessible close button & drag bar in index.html');
+  assert(distHtml.includes('id="btn-close-sheet"') && distHtml.includes('id="sheet-drag-zone"') && distHtml.includes('id="inspector-pinned"'), 'Expected close button, drag bar & pinned header in index.html');
   const viewReaderEnd = distHtml.indexOf('</section>', distHtml.indexOf('id="view-reader"'));
   assert(viewReaderEnd < distHtml.indexOf('id="inspector-panel"'), '#inspector-panel must sit outside #view-reader inside .main-area');
   assert(distCss.includes('.view:not(.active)') && distCss.includes('display: none !important'), 'Expected explicit .view:not(.active) hide rule in app.css');
+  assert(distCss.includes('.insp-tabs') && distCss.includes('.insp-pane.active'), 'Expected tabbed inspector CSS rules in app.css');
   const readerLayoutBlock = distCss.match(/\.reader-layout\s*\{[^}]*\}/)?.[0] || '';
   assert(!readerLayoutBlock.includes('display: flex'), '.reader-layout must not override .view display:none');
   console.log('✓ Notes 1–6 regression checks passed (案, 察した, 全体, 解除->解雇 history, examples, ctx split, nav CSS, close UX).');
