@@ -172,6 +172,19 @@ export async function setAiCached(key, text) {
   return txPut('aiCache', { key, text, updatedAt: Date.now() });
 }
 
+export async function getAiThread(key) {
+  const rec = await txGet('aiCache', key);
+  return Array.isArray(rec?.messages) ? rec.messages : [];
+}
+
+export async function setAiThread(key, messages) {
+  return txPut('aiCache', { key, messages, updatedAt: Date.now() });
+}
+
+export async function deleteAiThread(key) {
+  return txDelete('aiCache', key);
+}
+
 export async function exportFullBackup() {
   const [settings, scrollMap, wordStates, kanjiStates, books, chapters] = await Promise.all([
     loadSettings(),

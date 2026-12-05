@@ -13,18 +13,26 @@ import {
   deleteImportedBook,
   getAiCached,
   setAiCached,
+  getAiThread,
+  setAiThread,
+  deleteAiThread,
   exportFullBackup,
   importFullBackup
 } from './db.js';
 import { DictionaryStore } from './dict.js';
 import { importBookFile } from './importer.js';
-import { explainSentenceWithLLM } from './llm.js';
+import {
+  buildSentenceContextPreamble,
+  buildAutoAnalysisPrompt,
+  chatWithLLM
+} from './llm.js';
 import {
   extractKanjiChars,
   hasKanji,
   katakanaToHiragana,
   alignWordReading,
   buildRubySegments,
+  applyFuriganaVisibility,
   decomposeCompoundWord,
   REGISTER_META
 } from './jp-analyzer.js';
@@ -285,15 +293,19 @@ function renderNovelHistoryHtml(history, currentWord) {
   return html;
 }
 
-function renderTokenContent(span, tok, entry, wState, seenInChapter) {
+function renderTokenContent(span, tok, entry, wState, lastReadingMap) {
   const showBase = shouldShowFurigana(tok, entry, wState);
   if (!showBase || !tok.r) {
     span.textContent = tok.s;
     return;
   }
 
-  const dedupActive = settings.furiganaMode === 'smart' && settings.hideRepeatedFurigana !== false;
-  const segs = buildRubySegments(tok.s, tok.r, dict.kanjiMap);
+  const smart = settings.furiganaMode === 'smart';
+  const segs = applyFuriganaVisibility(buildRubySegments(tok.s, tok.r, dict.kanjiMap), {
+    lastReadingMap,
+    dedup: smart && settings.hideRepeatedFurigana !== false,
+    isKanjiKnown: smart ? (c) => kanjiStates.get(c)?.status === 'known' : null
+  });
   const frag = document.createDocumentFragment();
   let renderedAnyRuby = false;
 
@@ -302,12 +314,6 @@ function renderTokenContent(span, tok, entry, wState, seenInChapter) {
       frag.appendChild(document.createTextNode(seg.text));
       continue;
     }
-    const key = `${seg.text}:${seg.rt}`;
-    if (dedupActive && seenInChapter && seenInChapter.has(key)) {
-      frag.appendChild(document.createTextNode(seg.text));
-      continue;
-    }
-    if (seenInChapter) seenInChapter.add(key);
     const ruby = document.createElement('ruby');
     ruby.appendChild(document.createTextNode(seg.text));
     const rt = document.createElement('rt');
@@ -348,7 +354,7 @@ function renderChapter(chapter) {
   const container = $('#reader-content');
   container.innerHTML = '';
   const frag = document.createDocumentFragment();
-  const seenInChapter = new Set();
+  const lastReadingMap = new Map();
 
   chapter.paragraphs.forEach((para, pIdx) => {
     const pEl = document.createElement('p');
@@ -381,7 +387,7 @@ function renderChapter(chapter) {
       if (wState?.status === 'known') span.classList.add('is-known');
       if (wState?.status === 'ignore') span.classList.add('is-ignore');
 
-      renderTokenContent(span, tok, entry, wState, seenInChapter);
+      renderTokenContent(span, tok, entry, wState, lastReadingMap);
       pEl.appendChild(span);
     }
 
@@ -434,7 +440,7 @@ function renderChapterFooterNav(chapter) {
 function refreshReaderFuriganaAndClasses() {
   if (!currentChapter) return;
   const spans = $$('#reader-content .tok');
-  const seenInChapter = new Set();
+  const lastReadingMap = new Map();
   for (const span of spans) {
     const pIdx = Number(span.dataset.pIdx);
     const tIdx = Number(span.dataset.tIdx);
@@ -448,7 +454,7 @@ function refreshReaderFuriganaAndClasses() {
     span.classList.toggle('is-known', wState?.status === 'known');
     span.classList.toggle('is-ignore', wState?.status === 'ignore');
 
-    renderTokenContent(span, tok, entry, wState, seenInChapter);
+    renderTokenContent(span, tok, entry, wState, lastReadingMap);
   }
 }
 
@@ -667,8 +673,10 @@ function bindKanjiButtons(rootEl) {
       if (updated) kanjiStates.set(ch, updated);
       else kanjiStates.delete(ch);
 
-      const card = btn.closest('.kanji-card');
-      card.querySelectorAll('[data-kanji-act]').forEach((b) => b.classList.toggle('active', b.dataset.kanjiAct === finalSt));
+      rootEl.querySelectorAll(`[data-kanji-act][data-ch="${ch}"]`).forEach((b) => {
+        b.classList.toggle('active', b.dataset.kanjiAct === finalSt);
+      });
+      refreshReaderFuriganaAndClasses();
     };
   });
 }
@@ -1038,9 +1046,74 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
     ? buildExamplesPaneHtml({ mainWord: kanjiSource, wordReading: readSource, excludeWord: kanjiSource })
     : { html: '', totalCount: 0 };
 
-  // TAB 4: Novel Prior Occurrences + Current Sentence + AI Analysis
-  const cacheKey = `${currentChapter.id}:${pIdx}:${tok.s}`;
-  const cachedAi = await getAiCached(cacheKey);
+  // TAB 4: Novel Prior Occurrences + Current Sentence + Persistent Sentence AI Chat
+  const threadKey = `thread:${currentChapter.id}:${pIdx}`;
+  let thread = await getAiThread(threadKey);
+  if (!thread.length) {
+    const legacyAi = await getAiCached(`${currentChapter.id}:${pIdx}:${tok.s}`);
+    if (legacyAi?.text) {
+      const preamble = buildSentenceContextPreamble({
+        sentence: paraPlain,
+        targetWord: `${dispKanji}${dispRead ? ` (${dispRead})` : ''}`,
+        idiom
+      });
+      const autoPrompt = buildAutoAnalysisPrompt({ targetWord: dispKanji });
+      thread = [
+        {
+          role: 'user',
+          content: `${preamble}\n\n${autoPrompt}`,
+          display: `⚡ Авто-разбор (слово «${dispKanji}»)`,
+          word: dispKanji,
+          auto: true,
+          ts: legacyAi.updatedAt || Date.now()
+        },
+        {
+          role: 'assistant',
+          content: legacyAi.text,
+          display: legacyAi.text,
+          word: dispKanji,
+          auto: true,
+          ts: legacyAi.updatedAt || Date.now()
+        }
+      ];
+      await setAiThread(threadKey, thread);
+    }
+  }
+
+  const formatChatHtml = (raw) =>
+    esc(raw).replace(/\*\*([^\*\n]+)\*\*/g, '<strong>$1</strong>');
+
+  const renderAiThreadBubbles = (items, { pending = false, errorMsg = '' } = {}) => {
+    if (!items.length && !pending && !errorMsg) {
+      return '<div class="muted-sm">Задайте свой вопрос по предложению или нажмите «Авто-разбор».</div>';
+    }
+    let outHtml = items.map((m) => {
+      if (m.role === 'user') {
+        const metaTxt = m.word ? `Вы · слово: ${esc(m.word)}` : 'Вы';
+        return `
+          <div class="ai-msg user">
+            <div class="ai-msg-meta">${metaTxt}</div>
+            <div>${formatChatHtml(m.display || m.content)}</div>
+          </div>
+        `;
+      }
+      return `
+        <div class="ai-msg assistant">
+          <div class="ai-msg-meta">ИИ</div>
+          <div>${formatChatHtml(m.display || m.content)}</div>
+        </div>
+      `;
+    }).join('');
+    if (pending) {
+      outHtml += '<div class="ai-msg assistant"><div class="ai-msg-meta">ИИ</div><div>…</div></div>';
+    }
+    if (errorMsg) {
+      outHtml += `<div class="ai-msg error">${esc(errorMsg)}</div>`;
+    }
+    return outHtml;
+  };
+
+  const assistantCount = thread.filter((m) => m.role === 'assistant').length;
   const historyBlockHtml = renderNovelHistoryHtml(history, dispKanji);
   const contextHtml = `
     ${historyBlockHtml}
@@ -1049,9 +1122,21 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       <div class="ctx-ja">${esc(paraPlain)}</div>
       <div class="btn-row" style="margin-top:8px;">
         <button class="outline-btn" id="btn-copy-ctx" style="padding:6px 10px;font-size:12px;">Копировать фразу</button>
-        <button class="primary-btn" id="btn-ai-explain" style="padding:6px 12px;font-size:12px;">✨ Разбор фразы через ИИ</button>
       </div>
-      <div id="ai-output" class="ai-result ${cachedAi ? '' : 'hidden'}">${cachedAi ? esc(cachedAi.text) : ''}</div>
+    </div>
+    <div class="ai-chat">
+      <div class="ai-chat-head">
+        <span>✨ ИИ по этому предложению</span>
+        <button type="button" id="btn-ai-clear" class="link-btn" ${thread.length ? '' : 'disabled'}>Очистить</button>
+      </div>
+      <div class="muted-sm">Диалог сохраняется для всего предложения: следующие вопросы учитывают прошлые ответы.</div>
+      <div id="ai-thread" class="ai-thread">${renderAiThreadBubbles(thread)}</div>
+      <button type="button" id="btn-ai-auto" class="outline-btn" style="padding:7px 12px;font-size:13px;">⚡ Авто-разбор (слово «${esc(dispKanji)}»)</button>
+      <textarea id="ai-prompt-input" rows="3" placeholder="Свой вопрос к ИИ по этому предложению…"></textarea>
+      <div class="ai-actions">
+        <span class="muted-sm">Ctrl+Enter — отправить</span>
+        <button type="button" id="btn-ai-send" class="primary-btn" style="padding:8px 14px;font-size:13px;">Отправить</button>
+      </div>
     </div>
   `;
 
@@ -1063,7 +1148,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       { id: 'meaning', label: 'Смысл', html: meaningHtml },
       { id: 'kanji', label: 'Кандзи', count: kanjiCount, html: kanjiHtml },
       { id: 'examples', label: 'Примеры', count: examplesData.totalCount, html: examplesData.html },
-      { id: 'history', label: historyTotal ? 'В ранобэ' : 'Контекст', count: historyTotal || 0, html: contextHtml }
+      { id: 'history', label: historyTotal ? 'В ранобэ' : 'Контекст', count: historyTotal || assistantCount, html: contextHtml }
     ],
     onBind: (body) => {
       body.querySelectorAll('[data-word-st]').forEach((btn) => {
@@ -1093,25 +1178,125 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
         };
       }
 
-      const aiBtn = body.querySelector('#btn-ai-explain');
-      if (aiBtn) {
-        aiBtn.onclick = async () => {
-          const out = body.querySelector('#ai-output');
-          if (!out) return;
-          out.classList.remove('hidden');
-          out.textContent = 'Запрос к ИИ...';
-          try {
-            const answer = await explainSentenceWithLLM({
-              sentence: paraPlain,
-              targetWord: `${dispKanji} (${dispRead})`,
-              idiom,
-              settings
-            });
-            out.textContent = answer;
-            await setAiCached(cacheKey, answer);
-          } catch (err) {
-            out.textContent = `Ошибка: ${err.message}\nНастройте API-ключ во вкладке «Настройки».`;
+      const threadEl = body.querySelector('#ai-thread');
+      const promptInput = body.querySelector('#ai-prompt-input');
+      const autoBtn = body.querySelector('#btn-ai-auto');
+      const sendBtn = body.querySelector('#btn-ai-send');
+      const clearBtn = body.querySelector('#btn-ai-clear');
+
+      const updateHistoryTabBadge = () => {
+        if (historyTotal) return;
+        const tabBtn = $('#inspector-pinned')?.querySelector('[data-insp-tab="history"]');
+        if (!tabBtn) return;
+        const countEl = tabBtn.querySelector('.insp-tab-count');
+        const n = thread.filter((m) => m.role === 'assistant').length;
+        if (n > 0) {
+          if (countEl) {
+            countEl.textContent = String(n);
+          } else {
+            const pill = document.createElement('span');
+            pill.className = 'insp-tab-count';
+            pill.textContent = String(n);
+            tabBtn.appendChild(pill);
           }
+        } else if (countEl) {
+          countEl.remove();
+        }
+      };
+
+      const setControlsBusy = (busy) => {
+        if (autoBtn) autoBtn.disabled = busy;
+        if (sendBtn) sendBtn.disabled = busy;
+        if (clearBtn) clearBtn.disabled = busy || thread.length === 0;
+        if (promptInput) promptInput.disabled = busy;
+      };
+
+      const sendAi = async (rawText, { auto = false } = {}) => {
+        const trimmed = String(rawText || '').trim();
+        if (!trimmed || sendBtn?.disabled) return;
+
+        let sentContent = trimmed;
+        if (thread.length === 0) {
+          const preamble = buildSentenceContextPreamble({
+            sentence: paraPlain,
+            targetWord: `${dispKanji}${dispRead ? ` (${dispRead})` : ''}`,
+            idiom
+          });
+          sentContent = `${preamble}\n\n${trimmed}`;
+        } else {
+          const lastUser = [...thread].reverse().find((m) => m.role === 'user');
+          if (lastUser && lastUser.word !== dispKanji) {
+            sentContent = `${trimmed}\n\n(Сейчас выделено слово: «${dispKanji}»)`;
+          }
+        }
+
+        const display = auto ? `⚡ Авто-разбор (слово «${dispKanji}»)` : trimmed;
+        thread.push({
+          role: 'user',
+          content: sentContent,
+          display,
+          word: dispKanji,
+          auto,
+          ts: Date.now()
+        });
+
+        setControlsBusy(true);
+        if (threadEl) threadEl.innerHTML = renderAiThreadBubbles(thread, { pending: true });
+        body.scrollTop = body.scrollHeight;
+
+        try {
+          const answer = await chatWithLLM({
+            messages: thread.map((m) => ({ role: m.role, content: m.content })),
+            settings
+          });
+          thread.push({
+            role: 'assistant',
+            content: answer,
+            display: answer,
+            word: dispKanji,
+            auto,
+            ts: Date.now()
+          });
+          await setAiThread(threadKey, thread);
+          if (!auto && promptInput) promptInput.value = '';
+          if (threadEl) threadEl.innerHTML = renderAiThreadBubbles(thread);
+          updateHistoryTabBadge();
+          body.scrollTop = body.scrollHeight;
+        } catch (err) {
+          thread.pop();
+          if (!auto && promptInput) promptInput.value = trimmed;
+          if (threadEl) {
+            threadEl.innerHTML = renderAiThreadBubbles(thread, {
+              errorMsg: `Ошибка: ${err.message}\nНастройте API-ключ во вкладке «Настройки».`
+            });
+          }
+          body.scrollTop = body.scrollHeight;
+        } finally {
+          setControlsBusy(false);
+        }
+      };
+
+      if (autoBtn) {
+        autoBtn.onclick = () => sendAi(buildAutoAnalysisPrompt({ targetWord: dispKanji }), { auto: true });
+      }
+      if (sendBtn && promptInput) {
+        sendBtn.onclick = () => sendAi(promptInput.value, { auto: false });
+        promptInput.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            sendAi(promptInput.value, { auto: false });
+          }
+        });
+      }
+      if (clearBtn) {
+        clearBtn.onclick = async () => {
+          if (!thread.length) return;
+          if (!confirm('Очистить диалог с ИИ для этого предложения?')) return;
+          await deleteAiThread(threadKey);
+          thread = [];
+          if (threadEl) threadEl.innerHTML = renderAiThreadBubbles(thread);
+          updateHistoryTabBadge();
+          setControlsBusy(false);
         };
       }
     }
@@ -1491,10 +1676,11 @@ function wireEvents() {
     let startAt = 0;
     let dragging = false;
 
-    const onStart = (y, fromBody) => {
+    const onStart = (ev, fromBody) => {
       if (window.innerWidth >= 1024) return;
+      if (ev.target?.closest?.('textarea, input, .ai-thread')) return;
       if (fromBody && inspBody && inspBody.scrollTop > 4) return;
-      startY = y;
+      startY = ev.touches[0].clientY;
       curDy = 0;
       startAt = Date.now();
       dragging = true;
@@ -1523,13 +1709,13 @@ function wireEvents() {
       }
     };
 
-    handle.addEventListener('touchstart', (e) => onStart(e.touches[0].clientY, false), { passive: true });
+    handle.addEventListener('touchstart', (e) => onStart(e, false), { passive: true });
     handle.addEventListener('touchmove', (e) => onMove(e.touches[0].clientY, e), { passive: false });
     handle.addEventListener('touchend', onEnd);
     handle.addEventListener('touchcancel', onEnd);
 
     if (inspBody) {
-      inspBody.addEventListener('touchstart', (e) => onStart(e.touches[0].clientY, true), { passive: true });
+      inspBody.addEventListener('touchstart', (e) => onStart(e, true), { passive: true });
       inspBody.addEventListener('touchmove', (e) => onMove(e.touches[0].clientY, e), { passive: false });
       inspBody.addEventListener('touchend', onEnd);
       inspBody.addEventListener('touchcancel', onEnd);

@@ -10,6 +10,7 @@ import {
   detectIdioms,
   alignWordReading,
   buildRubySegments,
+  applyFuriganaVisibility,
   getFuriganaDedupKeys,
   decomposeCompoundWord,
   tokenizeParagraphOffline
@@ -139,6 +140,38 @@ async function main() {
     { text: '学', rt: 'がく' }
   ]);
   console.log('✓ Segmented furigana tests passed (囲んでいる & ラノア魔法大学).');
+
+  // Test D1b: applyFuriganaVisibility (known kanji hidden + reading-change dedup + LLM chat API)
+  const visMap = new Map();
+  const v1 = applyFuriganaVisibility([{ text: '人', rt: 'にん' }], { lastReadingMap: visMap, dedup: true });
+  assert.equal(v1[0].rt, 'にん', 'First occurrence 人[にん] must be shown');
+  const v2 = applyFuriganaVisibility([{ text: '人', rt: 'にん' }], { lastReadingMap: visMap, dedup: true });
+  assert.equal(v2[0].rt, null, 'Repeated identical reading 人[にん] must be hidden');
+  const v3 = applyFuriganaVisibility([{ text: '人', rt: 'ひと' }], { lastReadingMap: visMap, dedup: true });
+  assert.equal(v3[0].rt, 'ひと', 'Changed reading 人[ひと] must be shown again');
+  const v4 = applyFuriganaVisibility([{ text: '人', rt: 'にん' }], { lastReadingMap: visMap, dedup: true });
+  assert.equal(v4[0].rt, 'にん', 'Returning to 人[にん] after 人[ひと] must be shown again');
+
+  const vNoDedup = applyFuriganaVisibility([{ text: '人', rt: 'にん' }], { lastReadingMap: new Map([['人', 'にん']]), dedup: false });
+  assert.equal(vNoDedup[0].rt, 'にん', 'dedup:false must still show repeated reading');
+
+  const vKnown = applyFuriganaVisibility(kakoSegs, {
+    lastReadingMap: new Map(),
+    dedup: true,
+    isKanjiKnown: (c) => c === '囲'
+  });
+  assert.equal(vKnown[0].rt, null, 'Known kanji 囲 must hide furigana');
+
+  const llmMod = await import('../app/js/llm.js');
+  assert.equal(typeof llmMod.chatWithLLM, 'function');
+  assert.equal(typeof llmMod.buildSentenceContextPreamble, 'function');
+  assert.equal(typeof llmMod.buildAutoAnalysisPrompt, 'function');
+  await assert.rejects(
+    () => llmMod.chatWithLLM({ messages: [], settings: {} }),
+    /API-ключ/,
+    'chatWithLLM without key must reject cleanly'
+  );
+  console.log('✓ Furigana visibility (known kanji + reading change) & LLM chat tests passed.');
 
   // Test D2: Hierarchical compound word decomposition
   const mockStore = { bySurface, kanjiMap: kanjiPayload.kanji, glossaryMap };
@@ -284,6 +317,8 @@ async function main() {
   assert(viewReaderEnd < distHtml.indexOf('id="inspector-panel"'), '#inspector-panel must sit outside #view-reader inside .main-area');
   assert(distCss.includes('.view:not(.active)') && distCss.includes('display: none !important'), 'Expected explicit .view:not(.active) hide rule in app.css');
   assert(distCss.includes('.insp-tabs') && distCss.includes('.insp-pane.active'), 'Expected tabbed inspector CSS rules in app.css');
+  const distAppJs = fs.readFileSync(path.join(DIST, 'js/app.js'), 'utf8');
+  assert(distAppJs.includes('ai-prompt-input') && distAppJs.includes('thread:'), 'Expected persistent per-sentence AI chat & custom prompt in dist/js/app.js');
   const readerLayoutBlock = distCss.match(/\.reader-layout\s*\{[^}]*\}/)?.[0] || '';
   assert(!readerLayoutBlock.includes('display: flex'), '.reader-layout must not override .view display:none');
   console.log('✓ Notes 1–6 regression checks passed (案, 察した, 全体, 解除->解雇 history, examples, ctx split, nav CSS, close UX).');

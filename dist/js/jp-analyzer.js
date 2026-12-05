@@ -484,6 +484,26 @@ export function getFuriganaDedupKeys(segments) {
   return keys;
 }
 
+/**
+ * Applies smart per-kanji furigana visibility:
+ * - Hides furigana if all kanji in the segment are marked 'known'.
+ * - In dedup mode, hides repeated identical readings, but shows furigana again
+ *   whenever the kanji's reading differs from its immediately previous occurrence.
+ */
+export function applyFuriganaVisibility(segs, { lastReadingMap, dedup, isKanjiKnown } = {}) {
+  return (segs || []).map((seg) => {
+    if (!seg.rt || !hasKanji(seg.text)) return seg;
+    const prev = lastReadingMap ? lastReadingMap.get(seg.text) : undefined;
+    const chars = extractKanjiChars(seg.text);
+    const known = typeof isKanjiKnown === 'function' && chars.length > 0 && chars.every((c) => isKanjiKnown(c));
+    let show = true;
+    if (known) show = false;
+    else if (dedup && prev === seg.rt) show = false;
+    if (lastReadingMap) lastReadingMap.set(seg.text, seg.rt);
+    return show ? seg : { text: seg.text, rt: null };
+  });
+}
+
 function pickSubwordEntry(sub, expectedRead, dictStore) {
   const list = dictStore?.bySurface?.get(sub);
   if (!list || !list.length) return { entry: null, readMatched: false };
