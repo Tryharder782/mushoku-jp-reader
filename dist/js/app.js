@@ -1439,6 +1439,8 @@ function renderLibrary() {
         <div class="ch-card-title">${esc(c.title)}</div>
         <div class="ch-card-meta">
           <span>Кандзи: ${c.stats.uniqueKanji}</span>
+          ${c.stats.repeatAdvKanji !== undefined ? `<span class="ch-stat-repeat" title="Повторяющиеся с прошлых глав (N3–N1)">↻ ${c.stats.repeatAdvKanji}</span>` : ''}
+          ${c.stats.newAdvKanji !== undefined ? `<span class="ch-stat-new" title="Новые кандзи (N3–N1)">+${c.stats.newAdvKanji}</span>` : ''}
           <span>Идиомы: ${c.stats.idioms}</span>
           ${prog ? `<span style="color:var(--accent);">Прочитано: ${prog}%</span>` : ''}
         </div>

@@ -60,7 +60,12 @@ async function main() {
   assert.equal(manifest.chapters.length, 32, 'Expected 32 Syosetsu chapters');
   for (const c of manifest.chapters) {
     assert(fs.existsSync(path.join(DIST, `data/chapters/${c.id}.json`)), `Missing chapter ${c.id}`);
+    assert.equal(typeof c.stats.repeatAdvKanji, 'number', `Missing repeatAdvKanji in ${c.id}`);
+    assert.equal(typeof c.stats.newAdvKanji, 'number', `Missing newAdvKanji in ${c.id}`);
   }
+  assert.equal(manifest.chapters[0].stats.repeatAdvKanji, 0, 'First chapter mt-218 must have 0 repeated adv kanji');
+  assert(manifest.chapters[0].stats.newAdvKanji > 100, 'First chapter mt-218 must have >100 new adv kanji');
+  assert(manifest.chapters[1].stats.repeatAdvKanji > 50 && manifest.chapters[1].stats.newAdvKanji > 50, 'Second chapter mt-219 must have both repeated and new adv kanji');
   console.log(`✓ All ${manifest.chapters.length} chapter JSONs and PWA assets exist.`);
 
   console.log('=== 2. Checking Dictionary, Kanji, and Idiom coverage ===');

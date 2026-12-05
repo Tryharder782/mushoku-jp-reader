@@ -631,6 +631,9 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
 .ch-card:hover { border-color: var(--accent); }
 .ch-card-title { font-family: var(--jp-font); font-size: 15px; font-weight: 700; line-height: 1.4; }
 .ch-card-meta { font-size: 12px; color: var(--text-muted); display: flex; flex-wrap: wrap; gap: 8px; }
+.ch-stat-repeat { color: var(--learning); font-weight: 700; }
+.ch-stat-new { color: var(--daily); font-weight: 700; }
+.lib-legend { margin-top: 4px; font-size: 12px; line-height: 1.4; }
 
 /* Study / Search */
 .search-box input {

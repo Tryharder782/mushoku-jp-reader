@@ -1094,6 +1094,7 @@ async function main() {
 
   const manifestChapters = [];
   const dictById = new Map(dictEntries.map((e) => [e.id, e]));
+  const seenAdvKanji = new Set(); // non-basic kanji (N3–N1 and non-JLPT, excluding N5/N4)
 
   for (const ch of rawChapters) {
     const kParas = chapterTokensRaw.get(ch.ep);
@@ -1123,10 +1124,21 @@ async function main() {
     }
 
     const kanjiByJlpt = { N5: 0, N4: 0, N3: 0, N2: 0, N1: 0, other: 0 };
+    let repeatAdvKanji = 0;
+    let newAdvKanji = 0;
     for (const kc of uniqKanji) {
       const j = kanjiOut[kc]?.j || 0;
       if (j >= 1 && j <= 5) kanjiByJlpt[`N${j}`]++;
       else kanjiByJlpt.other++;
+
+      if (j === 0 || j <= 3) {
+        if (seenAdvKanji.has(kc)) repeatAdvKanji++;
+        else newAdvKanji++;
+      }
+    }
+    for (const kc of uniqKanji) {
+      const j = kanjiOut[kc]?.j || 0;
+      if (j === 0 || j <= 3) seenAdvKanji.add(kc);
     }
 
     const chPayload = {
@@ -1140,6 +1152,8 @@ async function main() {
         chars: totalChars,
         paragraphs: outParas.length,
         uniqueKanji: uniqKanji.size,
+        repeatAdvKanji,
+        newAdvKanji,
         uniqueWords: uniqWords.size,
         idioms: idiomHits.size,
         literaryWords: literaryCount,
