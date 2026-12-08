@@ -10,6 +10,7 @@ import {
   hasKanji,
   extractKanjiChars,
   katakanaToHiragana,
+  alignWordReading,
   compileIdiomMatchers,
   detectIdioms,
   classifyRegister
@@ -633,8 +634,8 @@ async function main() {
   }
   console.log(`Cross-entry RU inheritance filled ${inheritedCount} entries (strict kanji+reading & adv -to).`);
 
-  // Warodai "(см.) target" cross-reference cleanup & expansion
-  const xrefRe = /^(?:(\d+[.)])\s*)?(?:\{[^}]+\}\s*)?\(см\.\)\s*([ぁ-ゖァ-ヶー]+)(?:【([^】]+)】)?(?:\s+\d+)?$/;
+  // Warodai "(см.) target" and "(кн. см.) target" cross-reference cleanup & expansion
+  const xrefRe = /^(?:(\d+[.)])\s*)?(?:\{[^}]+\}\s*)?\((?:[^()]*\s+)?см\.\)\s*([ぁ-ゖァ-ヶー]+)(?:【([^】]+)】)?(?:\s+\d+)?$/;
   let xrefResolved = 0;
   for (const e of dictEntries) {
     if (!e.ru || !e.ru.length) continue;
@@ -654,10 +655,10 @@ async function main() {
       }
       const pool = (targetKanji ? bySurface.get(targetKanji) : null) || bySurface.get(targetRead) || [];
       const target =
-        pool.find((x) => x.id !== e.id && katakanaToHiragana(x.r) === targetRead && (x.ru || []).some((rg) => !rg.includes('(см.)'))) ||
-        pool.find((x) => x.id !== e.id && (x.ru || []).some((rg) => !rg.includes('(см.)')));
+        pool.find((x) => x.id !== e.id && katakanaToHiragana(x.r) === targetRead && (x.ru || []).some((rg) => !/см\.\)/.test(rg))) ||
+        pool.find((x) => x.id !== e.id && (x.ru || []).some((rg) => !/см\.\)/.test(rg)));
       if (target) {
-        const usable = (target.ru || []).filter((rg) => !rg.includes('(см.)')).slice(0, 2);
+        const usable = (target.ru || []).filter((rg) => !/см\.\)/.test(rg)).slice(0, 2);
         if (usable.length) {
           for (const ug of usable) {
             if (!nextRu.includes(ug) && nextRu.length < 5) nextRu.push(ug);
@@ -706,18 +707,50 @@ async function main() {
     }
   }
 
-  // Count reading occurrences across common/JLPT dict entries
-  for (const e of dictEntries) {
-    if (!e.c && !e.j) continue;
-    for (const kf of e.k) {
-      const kChars = extractKanjiChars(kf);
-      if (!kChars.length) continue;
-      const rHira = katakanaToHiragana(e.r);
-      for (const kc of kChars) {
-        if (!readingUsageCount.has(kc)) readingUsageCount.set(kc, new Map());
-        const m = readingUsageCount.get(kc);
-        m.set(rHira, (m.get(rHira) || 0) + (e.c ? 2 : 1));
+  // Build raw kanji map first so we can align dictionary words per-kanji for true frequency tiers
+  const rawKanjiMap = {};
+  for (const kc of kanjidic.characters) {
+    const ch = kc.literal;
+    const on = [];
+    const kun = [];
+    for (const grp of kc.readingMeaning?.groups || []) {
+      for (const r of grp.readings || []) {
+        if (r.type === 'ja_on') on.push({ r: r.value, t: 1 });
+        else if (r.type === 'ja_kun') kun.push({ r: r.value, t: 1 });
       }
+    }
+    rawKanjiMap[ch] = { on, kun };
+  }
+
+  // Count aligned reading usage weighted by everyday JLPT (N5-N1) + Vol 20 occurrence
+  const alignedStats = new Map(); // ch -> Map<'on:r'|'kun:r', { score, everydayCnt, n53Cnt }>
+  const totalKanjiWeight = new Map(); // ch -> number
+  for (const e of dictEntries) {
+    if (!e.k?.length || e.reg === 'archaic') continue;
+    const w = e.k[0];
+    const kChars = extractKanjiChars(w);
+    if (!kChars.length) continue;
+    const inVol20 = e.k.some((kf) => neededForms.has(kf));
+    if (!e.c && !e.j && !inVol20) continue;
+
+    const weight = e.j >= 4 ? 6 : (e.j === 3 ? 5 : (e.j === 2 ? 3.5 : (e.j === 1 ? 2.5 : (inVol20 ? 3 : 0.4))));
+    const al = alignWordReading(w, katakanaToHiragana(e.r), rawKanjiMap);
+    if (al.length !== kChars.length) continue;
+
+    for (const seg of al) {
+      if (!seg.char || !seg.baseReading || seg.type === 'составное') continue;
+      const kind = seg.type === 'онъёми' ? 'on' : 'kun';
+      const base = katakanaToHiragana(seg.baseReading);
+      const key = `${kind}:${base}`;
+
+      if (!alignedStats.has(seg.char)) alignedStats.set(seg.char, new Map());
+      const m = alignedStats.get(seg.char);
+      const rec = m.get(key) || { score: 0, everydayCnt: 0, n53Cnt: 0 };
+      rec.score += weight;
+      if (e.j || inVol20) rec.everydayCnt++;
+      if (e.j >= 3) rec.n53Cnt++;
+      m.set(key, rec);
+      totalKanjiWeight.set(seg.char, (totalKanjiWeight.get(seg.char) || 0) + weight);
     }
   }
 
@@ -749,31 +782,34 @@ async function main() {
       }
     }
 
-    // Score each on & kun reading by how often its stem appears in common words using this kanji
-    const usageWords = readingUsageCount.get(ch);
-    const scoreReading = (rawR) => {
-      const clean = katakanaToHiragana(rawR.replace(/^-|-$/g, '').split('.')[0]);
-      if (!clean || !usageWords) return 0;
-      let score = 0;
-      for (const [wordR, weight] of usageWords.entries()) {
-        if (wordR.includes(clean)) score += weight;
-      }
-      return score;
-    };
-
-    const tagReadings = (list) => {
-      const scored = list.map((r) => ({ r, s: scoreReading(r) }));
-      const maxS = Math.max(0, ...scored.map((x) => x.s));
-      return scored.map((x, idx) => {
-        let t = 3; // rare
-        if (x.s >= 6 || (idx === 0 && maxS === 0 && grade > 0 && grade <= 6) || (x.s > 0 && x.s >= maxS * 0.45)) {
-          t = 1; // primary/common
-        } else if (x.s >= 2 || (idx === 0 && grade > 0)) {
-          t = 2; // medium
+    const statMap = alignedStats.get(ch);
+    const totalW = totalKanjiWeight.get(ch) || 0;
+    const tagReadings = (list, kind) => list.map((r, idx) => {
+      const clean = katakanaToHiragana(r.replace(/^-|-$/g, '').split('.')[0]);
+      const st = statMap?.get(`${kind}:${clean}`) || { score: 0, everydayCnt: 0, n53Cnt: 0 };
+      const share = totalW > 0 ? st.score / totalW : 0;
+      let t = 3; // rare / ~0.1%
+      if (kind === 'on') {
+        if ((st.everydayCnt >= 2 && share >= 0.10) || (st.everydayCnt >= 1 && share >= 0.30) || (idx === 0 && totalW === 0 && grade > 0 && grade <= 6)) {
+          t = 1; // primary everyday reading
+        } else if (st.everydayCnt >= 2 && share >= 0.04) {
+          t = 2; // secondary everyday reading
         }
-        return { r: x.r, t };
-      });
-    };
+      } else {
+        if ((st.everydayCnt >= 2 && share >= 0.10) || (st.n53Cnt >= 1 && share >= 0.06) || (st.everydayCnt >= 1 && share >= 0.30)) {
+          t = 1;
+        } else if (st.everydayCnt >= 1 && (st.n53Cnt >= 1 || share >= 0.04)) {
+          t = 2;
+        }
+      }
+      return { r, t };
+    });
+
+    const onTagged = tagReadings(onList, 'on');
+    const kunTagged = tagReadings(kunList, 'kun');
+    if (onTagged.length && onTagged.every((x) => x.t === 3) && kunTagged.every((x) => x.t === 3) && grade > 0 && grade <= 6) {
+      onTagged[0].t = 1;
+    }
 
     // Build Russian meanings from kanji-ru-overrides (highest priority), EN->RU gloss table & jmdict-rus fallback
     const ruSet = new Set();
@@ -805,8 +841,8 @@ async function main() {
       g: grade,
       j: jlpt,
       f: freq,
-      on: tagReadings(onList),
-      kun: tagReadings(kunList),
+      on: onTagged,
+      kun: kunTagged,
       ru: [...ruSet].slice(0, 5),
       en: enMeanings.slice(0, 4),
       rad: kradfile.kanji?.[ch] || []

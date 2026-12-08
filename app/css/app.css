@@ -1218,6 +1218,8 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   font-family: var(--jp-font);
   font-size: 15px;
   color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .cp-review-block {
   margin-top: 10px;
@@ -1348,6 +1350,8 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   font-family: var(--jp-font);
   font-size: 15px;
   color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .quiz-sum-substat {
   margin-top: 6px;

@@ -25,6 +25,7 @@ import {
   computeChapterParts,
   computeAdaptiveChapterParts,
   getVisuallySimilarKanji,
+  collectKanjiWordForms,
   buildPartQuizDeck,
   applyKanjiSrsResult
 } from '../app/js/study-engine.js';
@@ -651,9 +652,67 @@ async function main() {
     assert.notEqual(sc.word, '大人', 'Jukujikun trap 大人 must be excluded from synthesis');
   }
 
+  // v14 Aligned reading tiers & everyday JLPT/novel 80/20 filtering
+  assert.equal(kanjiPayload.kanji['度']?.on?.find((x) => x.r === 'ド')?.t, 1, '度 on=ド must be tier 1');
+  assert.equal(kanjiPayload.kanji['度']?.on?.find((x) => x.r === 'タク')?.t, 3, '度 on=タク (single-word) must be tier 3 (rare)');
+  assert.equal(kanjiPayload.kanji['説']?.on?.find((x) => x.r === 'セツ')?.t, 1, '説 on=セツ must be tier 1');
+  assert.equal(kanjiPayload.kanji['説']?.on?.find((x) => x.r === 'ゼイ')?.t, 3, '説 on=ゼイ (遊説) must be tier 3 (rare)');
+  assert.equal(kanjiPayload.kanji['朝']?.on?.find((x) => x.r === 'チョウ')?.t, 1, '朝 on=チョウ must remain tier 1');
+  assert.equal(kanjiPayload.kanji['朝']?.kun?.find((x) => x.r === 'あさ')?.t, 1, '朝 kun=あさ must remain tier 1');
+
+  const formsSou = collectKanjiWordForms('説', null, store, 0).outsideForms;
+  assert(!formsSou.some((f) => f.surface === '遊説'), 'Rare word 遊説 (ぜい) must never be selected for 説');
+  assert(formsSou.every((f) => f.tier <= 2), 'All outsideForms for 説 must be common tier <= 2');
+  const formsDo = collectKanjiWordForms('度', null, store, 0).outsideForms;
+  assert(!formsDo.some((f) => f.surface === '支度'), 'Rare reading 支度 (たく) must never be selected for 度');
+
+  const hasBrokenParen = (str) => {
+    let d = 0;
+    for (const c of String(str || '')) {
+      if (c === '(') d++;
+      else if (c === ')') {
+        d--;
+        if (d < 0) return true;
+      }
+    }
+    return false;
+  };
+  const dictEntryByWord = new Map();
+  for (const de of dictEntries) {
+    for (const kf of de.k || []) {
+      if (!dictEntryByWord.has(kf)) dictEntryByWord.set(kf, de);
+    }
+  }
+  const bannedWords = new Set(['遊説', '別表', '支度']);
+  for (const pt of adaptParts.slice(0, 5)) {
+    const dPt = buildPartQuizDeck({
+      chapter: ch218,
+      part: pt,
+      dict: store,
+      kanjiStates: new Map(),
+      settings: { testSkipJlpt: 0, reviewQuota: 6 },
+      studyStep: pt.index + 1
+    });
+    for (const q of dPt.questions) {
+      assert(!bannedWords.has(q.word) && !bannedWords.has(q.transferWord), `Banned rare word appeared in Part ${pt.index + 1}: ${q.word || q.transferWord}`);
+      if (q.compoundOrigin === 'synthesis') {
+        const entry = dictEntryByWord.get(q.word);
+        const inVol20 = Boolean(novelHistory?.words?.[q.word]?.length);
+        assert((entry?.j >= 1) || inVol20, `Synthesis word ${q.word} in Part ${pt.index + 1} must be everyday (JLPT or Vol20)`);
+        if (q.type === 'compound_meaning') {
+          assert(!hasBrokenParen(q.correct), `Synthesis gloss has unmatched ')': ${q.correct}`);
+          for (const opt of q.options) assert(!hasBrokenParen(opt), `Synthesis option has unmatched ')': ${opt}`);
+        }
+        if (pt.index === 1) {
+          assert(!['大学', '魔法'].includes(q.word), `Part 2 synthesis must not reuse Part 1 substring ${q.word}`);
+        }
+      }
+    }
+  }
+
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v13') && distSw.includes('./js/study-engine.js'), 'Expected v13 SW & study-engine.js cached');
-  console.log('✓ v13 adaptive parts, hiragana compound typing, cross-kanji synthesis, visual distractors & SRS tests passed.');
+  assert(distSw.includes('mt-jp-reader-v14') && distSw.includes('./js/study-engine.js'), 'Expected v14 SW & study-engine.js cached');
+  console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
   let ruDictToks = 0;

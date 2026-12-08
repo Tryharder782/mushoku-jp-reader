@@ -873,13 +873,21 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     const mh = hit ? katakanaToHiragana(hit.matched) : '';
     if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
 
+    const rTier = hit.tier || 3;
+    if (rTier >= 3) continue;
+    if (rTier === 2 && !((e.j >= 3) || (e.j >= 1 && hit.type === 'кунъёми'))) continue;
+
+    const inVol20 = Boolean(dict?.novelHistory?.words?.[surf]?.length);
+    const isEveryday = Boolean((e.j >= 1 || inVol20) && e.reg !== 'literary' && e.reg !== 'archaic');
+
     seenSurf.add(surf);
+    const jlptScore = e.j >= 4 ? 65 : (e.j === 3 ? 52 : (e.j === 2 ? 34 : (e.j === 1 ? 18 : (inVol20 ? 28 : -50))));
     const sc =
-      (hit.tier === 1 ? 30 : (hit.tier === 2 ? 12 : 0)) +
-      (e.c ? 25 : 0) +
-      (e.j ? e.j * 4 : 0) +
-      (chars.length === 2 ? 16 : 6) -
-      (e.reg === 'literary' ? 12 : 0);
+      (rTier === 1 ? 65 : 15) +
+      jlptScore +
+      (e.c ? 14 : 0) +
+      (chars.length === 2 ? 14 : 5) -
+      (e.reg === 'literary' ? 28 : 0);
 
     outsideForms.push({
       id: e.id,
@@ -889,7 +897,9 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
       targetReading: mh,
       baseReading: katakanaToHiragana(hit.baseReading || mh),
       readingType: hit.type || '',
-      tier: hit.tier || 2,
+      tier: rTier,
+      jlpt: e.j || 0,
+      isEveryday,
       fromNovel: false,
       score: sc
     });
@@ -897,7 +907,8 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
 
   novelForms.sort((a, b) => b.score - a.score);
   outsideForms.sort((a, b) => b.score - a.score);
-  return { novelForms, outsideForms };
+  const everydayOutside = outsideForms.filter((f) => f.isEveryday);
+  return { novelForms, outsideForms: everydayOutside.length ? everydayOutside : outsideForms };
 }
 
 export function findTransferWordForKanji(ch, dict, seenWords = new Set(), preferredReading = '') {
@@ -931,12 +942,15 @@ function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirs
 
   for (const cand of remaining) {
     const diffRead = cand.targetReading !== formA.targetReading && cand.baseReading !== formA.baseReading;
+    const diffReadBonus = diffRead
+      ? (cand.tier === 1 ? 95 : (cand.tier === 2 && (cand.jlpt || 0) >= 3 ? 55 : 0))
+      : 0;
     const diffSource = cand.fromNovel !== formA.fromNovel;
     const partnersB = extractKanjiChars(cand.surface).filter((x) => x !== ch);
     const sharesAllPartners = partnersA.size > 0 && partnersB.every((x) => partnersA.has(x));
 
     const sc =
-      (diffRead ? 110 : 0) +
+      diffReadBonus +
       (diffSource ? 90 : 0) +
       (!sharesAllPartners ? 45 : 0) +
       cand.score;
@@ -1141,10 +1155,33 @@ function getDictEntriesByWord(word, dict) {
   return map.get(word) || [];
 }
 
+function stripLeadingBalancedParens(str) {
+  let s = String(str || '').trim();
+  while (s.startsWith('(')) {
+    let depth = 0;
+    let end = -1;
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '(') depth++;
+      else if (s[i] === ')') {
+        depth--;
+        if (depth === 0) {
+          end = i;
+          break;
+        }
+      }
+    }
+    if (end > 0) s = s.slice(end + 1).trim();
+    else break;
+  }
+  return s;
+}
+
 function cleanCompoundGloss(entry) {
   for (const raw of entry?.ru || []) {
-    const cleaned = formatRuGloss(raw)
-      .replace(/^(?:\d+\)\s*|\([^)]+\)\s*|〜[^\s:]+:\s*,?\s*)+/g, '')
+    let s = stripLeadingBalancedParens(formatRuGloss(raw));
+    s = s.replace(/^(?:\d+\)\s*|〜[^\s:]+:\s*,?\s*)+/g, '');
+    s = stripLeadingBalancedParens(s);
+    const cleaned = s
       .replace(/[\[\]]/g, '')
       .split(/[;]/)[0]
       .replace(/\s+/g, ' ')
@@ -1300,7 +1337,7 @@ export function findSynthesisCompounds({
   const exposed = new Set(exposedOverride || []);
   const seenReads = new Map();
   const seenWords = new Set();
-  const partSurfs = [];
+  const seenLongSurfs = [];
   const endPara = chapter?.paragraphs ? Math.min(chapter.paragraphs.length, part?.end ?? chapter.paragraphs.length) : 0;
   const startPara = Math.max(0, part?.start ?? 0);
 
@@ -1310,7 +1347,7 @@ export function findSynthesisCompounds({
         const s = tok.s || '';
         if (s) {
           seenWords.add(s);
-          if (i >= startPara) partSurfs.push(s);
+          if (i >= startPara || s.length >= 4) seenLongSurfs.push(s);
         }
         if (tok.b) seenWords.add(tok.b);
         for (const k of extractKanjiChars(s)) exposed.add(k);
@@ -1365,10 +1402,12 @@ export function findSynthesisCompounds({
   for (const anchor of poolKanji) {
     const list = dict?.kanjiToEntries?.get?.(anchor) || [];
     for (const e of list) {
-      if (!e || (!e.c && !e.j) || e.reg === 'archaic' || !e.k?.length || !e.r || !e.ru?.length) continue;
+      if (!e || e.reg === 'archaic' || e.reg === 'literary' || !e.k?.length || !e.r || !e.ru?.length) continue;
       const w = e.k[0];
       if (!PURE_KANJI_2_3_RE.test(w) || candidates.has(w) || seenWords.has(w)) continue;
-      if (partSurfs.some((ps) => ps.includes(w))) continue;
+      if (seenLongSurfs.some((ps) => ps.includes(w))) continue;
+      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
+      if (!e.j && !inVol20) continue;
 
       const chars = [...w];
       if (new Set(chars).size < 2 || w.includes('々')) continue;
@@ -1394,11 +1433,10 @@ export function findSynthesisCompounds({
 
       const al = alignWordReading(w, read, kanjiMap);
       if (al.length !== chars.length) continue;
-      if (al.some((a) => !a.matched || a.baseReading === null || a.type === 'составное' || (a.tier || 3) > 2)) continue;
+      if (al.some((a) => !a.matched || a.baseReading === null || a.type === 'составное' || a.tier !== 1)) continue;
 
       const allOn = al.every((a) => a.type === 'онъёми');
       const allKun = al.every((a) => a.type === 'кунъёми');
-      const allTier1 = al.every((a) => a.tier === 1);
       let seenMatchCount = 0;
       for (const a of al) {
         const sr = seenReads.get(a.char);
@@ -1407,17 +1445,15 @@ export function findSynthesisCompounds({
         }
       }
       const targetHitCount = chars.filter((c) => activeSet.has(c)).length;
-      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
+      const jlptBoost = e.j >= 4 ? 65 : (e.j === 3 ? 50 : (e.j === 2 ? 32 : (inVol20 ? 25 : 10)));
 
       const sc =
         seenMatchCount * 45 +
         targetHitCount * 35 +
-        (allOn ? 50 : (allKun ? 15 : -25)) +
-        (allTier1 ? 25 : 0) +
-        (e.c ? 25 : 0) +
-        (!inVol20 ? 15 : 0) +
-        (chars.length === 2 ? 12 : 4) -
-        (e.reg === 'literary' ? 14 : 0);
+        jlptBoost +
+        (allOn ? 45 : (allKun ? 15 : -25)) +
+        (e.c ? 18 : 0) +
+        (chars.length === 2 ? 12 : 4);
 
       const acceptedReadings = collectAcceptedReadings(w, read, dict);
       candidates.set(w, {
@@ -1461,20 +1497,23 @@ function pickCompoundMeaningDistractors({ targetWord, correctMeaning, kanjiList,
     for (const e of dict?.kanjiToEntries?.get?.(kch) || []) {
       const w = e?.k?.[0];
       if (!w || w === targetWord || !PURE_KANJI_2_3_RE.test(w) || candMap.has(w)) continue;
-      if (e.reg === 'archaic' || (!e.c && !e.j)) continue;
+      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
+      if (e.reg === 'archaic' || e.reg === 'literary' || (!e.j && !inVol20)) continue;
       const m = cleanCompoundGloss(e);
       if (!m || meaningsOverlap(m, correctMeaning)) continue;
-      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: (e.c ? 40 : 15) });
+      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: (e.j ? 50 + e.j * 6 : (inVol20 ? 35 : 5)) });
     }
   }
   if (candMap.size < 8 && dict?.entries?.length) {
     for (const e of dict.entries) {
-      if (!e || !e.c || e.reg === 'archaic') continue;
+      if (!e || e.reg === 'archaic' || e.reg === 'literary') continue;
       const w = e.k?.[0];
       if (!w || w === targetWord || !PURE_KANJI_2_3_RE.test(w) || candMap.has(w)) continue;
+      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
+      if (!e.j && !inVol20 && !e.c) continue;
       const m = cleanCompoundGloss(e);
       if (!m || meaningsOverlap(m, correctMeaning)) continue;
-      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: 10 });
+      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: e.j ? 30 + e.j * 4 : (inVol20 ? 20 : 5) });
       if (candMap.size >= 24) break;
     }
   }
@@ -1765,15 +1804,9 @@ export function buildPartQuizDeck({
       currentChIdx,
       seed
     });
-    const synthTyping = synthPool.slice(0, 2);
-    const synthTypingWords = new Set(synthTyping.map((x) => x.word));
-    const synthMeaning = synthPool.filter((x) => !synthTypingWords.has(x.word)).slice(0, 2);
-    if (synthMeaning.length < 2 && synthTyping.length) {
-      for (const extra of synthTyping) {
-        if (synthMeaning.length >= 2 || synthMeaning.some((x) => x.word === extra.word)) break;
-        synthMeaning.push(extra);
-      }
-    }
+    const typingCount = synthPool.length >= 4 ? 2 : (synthPool.length >= 1 ? 1 : 0);
+    const synthTyping = synthPool.slice(0, typingCount);
+    const synthMeaning = synthPool.slice(typingCount, typingCount + 2);
 
     for (const comp of synthTyping) {
       wave3.push(makeCompoundTypingQuestion({ comp, origin: 'synthesis' }));
