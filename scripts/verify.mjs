@@ -17,6 +17,12 @@ import {
 } from '../app/js/jp-analyzer.js';
 import { DictionaryStore } from '../app/js/dict.js';
 import { formatRuGloss, analyzeWordContext, analyzeKanjiContext } from '../app/js/context-helper.js';
+import {
+  isPracticalKanji,
+  computeChapterParts,
+  buildPartQuizDeck,
+  applyKanjiSrsResult
+} from '../app/js/study-engine.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -39,6 +45,7 @@ async function main() {
     'js/dict.js',
     'js/deconjugate.js',
     'js/jp-analyzer.js',
+    'js/study-engine.js',
     'js/importer.js',
     'js/llm.js',
     'vendor/jszip.min.js',
@@ -338,26 +345,137 @@ async function main() {
   }
   assert(kanjiPayload.kanji['棟'].ru.length > 0, 'Expected Russian gloss on kanji 棟');
 
+  // v10 Homophone, Russian Kanji & Expression Regression Checks
+  const eJiten = dictById.get('1316340');
+  assert(eJiten && eJiten.ru?.some((g) => g.includes('момент')) && !eJiten.ru.some((g) => g.includes('словарь')), '時点 must mean moment in time, not dictionary');
+  const eChara = dictById.get('1923480');
+  assert(eChara && eChara.ru?.some((g) => g.includes('персонаж')) && !eChara.ru.some((g) => g.includes('аквилария') || g.includes('проститут')), 'キャラ must mean character, not agarwood/money');
+  const eMahjong = dictById.get('1524370');
+  assert(eMahjong && eMahjong.ru?.some((g) => g.includes('маджонг')), '麻雀 must mean mahjong');
+  const eIchamon = dictById.get('2007310');
+  assert(eIchamon && eIchamon.ru?.some((g) => g.includes('придирк') || g.includes('претенз')), 'イチャモン must have Russian gloss');
+  const eKachiri = dictById.get('2078020');
+  assert(eKachiri && eKachiri.reg === 'onomatopoeia' && eKachiri.ru?.some((g) => g.includes('щёлк')), 'カチリ must be classified as onomatopoeia with RU gloss');
+  const eTsuku = dictById.get('1422970');
+  assert(eTsuku && eTsuku.ru?.some((g) => g.includes('прибы')) && !eTsuku.ru.some((g) => g.includes('меч')), '着く must mean arrive, not wear a sword');
+  const eMoto = dictById.get('1260670');
+  assert(eMoto && eMoto.ru?.length && !eMoto.ru.some((g) => g.includes('юань')), '元 must not be polluted by yuan');
+
+  const kizenTok = allToks218.find((t) => t.s === '毅然と' || t.s === '毅然');
+  assert(kizenTok && kizenTok.d && dictById.get(kizenTok.d)?.ru?.length > 0, '毅然と must resolve with Russian gloss');
+
+  const interjA = ch218.paragraphs.flatMap((p) => p.t).find((t) => t.s === 'あ');
+  assert(interjA && interjA.d !== '1149990' && !dictById.get(interjA.d)?.k?.includes('唖'), 'Interjection あ must never resolve to 唖');
+
+  // Verify 100% Russian coverage & cleanliness across all kanji used in Vol 20
+  const usedVol20Kanji = new Set();
+  for (const c of manifest.chapters) {
+    const ch = JSON.parse(fs.readFileSync(path.join(DIST, `data/chapters/${c.id}.json`), 'utf8'));
+    for (const p of ch.paragraphs) {
+      for (const t of p.t) {
+        for (const m of (t.s || '').match(/[\u4E00-\u9FFF]/g) || []) usedVol20Kanji.add(m);
+      }
+    }
+  }
+  for (const kch of usedVol20Kanji) {
+    const ki = kanjiPayload.kanji[kch];
+    assert(ki && ki.ru?.length > 0, `Vol 20 kanji ${kch} must have Russian gloss`);
+    for (const g of ki.ru) {
+      assert(!/[\u3040-\u30FF\u4E00-\u9FFF=]/.test(g), `Vol 20 kanji ${kch} gloss must not contain JP chars or '=': ${g}`);
+      assert(!/^(?:и|1|в)$/i.test(g.trim()), `Vol 20 kanji ${kch} gloss must not be single stopword: ${g}`);
+    }
+  }
+  for (const mustK of ['隊', '騎', '砦', '衛', '拐', '輩', '陛', '雀', '麻', '然']) {
+    assert(kanjiPayload.kanji[mustK]?.ru?.length > 0, `Expected RU gloss on ${mustK}`);
+  }
+  assert(!kanjiPayload.kanji['然'].ru.includes('и'), '然 gloss must not contain "и"');
+  assert(kanjiPayload.kanji['雀'].ru.some((x) => x.includes('воробей')), '雀 gloss must contain воробей');
+
+  // Verify expression / grammar idioms
+  for (const exprPhrase of [
+    '見殺しにしてはいけない',
+    'イチャモンをつける',
+    '元に戻して',
+    'お前を殺したいのやもしれん',
+    '急いで向かわなければいけないのです'
+  ]) {
+    const m = detectIdioms(exprPhrase, compiledIdioms);
+    assert(m.length >= 1, `Expected detectIdioms to match "${exprPhrase}"`);
+  }
+
+  // Verify Chunking & Active-Recall Study Engine
+  const parts218 = computeChapterParts(ch218, kanjiPayload.kanji);
+  assert(parts218.length >= 8, `Expected mt-218 to split into >= 8 parts, got ${parts218.length}`);
+  assert.equal(parts218[0].start, 0);
+  assert.equal(parts218[parts218.length - 1].end, ch218.paragraphs.length);
+  for (let idx = 1; idx < parts218.length; idx++) {
+    assert.equal(parts218[idx].start, parts218[idx - 1].end, 'Chapter parts must be contiguous');
+  }
+  assert(parts218.some((pt) => pt.end === 258 || pt.end === 459), 'Expected chapter splitter to snap to scene break');
+
+  const testKanjiStates = new Map([['王', { ch: '王', status: 'known' }]]);
+  const quizDeck = buildPartQuizDeck({
+    chapter: ch218,
+    part: parts218[0],
+    dict: store,
+    kanjiStates: testKanjiStates,
+    settings: { quizSize: 8 }
+  });
+  assert(quizDeck.targetKanji.length > 0 && quizDeck.targetKanji.length <= 8, 'Part quiz must cap target kanji cleanly');
+  assert(!quizDeck.targetKanji.includes('王'), 'Known kanji must be excluded from new part quiz targets');
+  for (const ch of quizDeck.targetKanji) {
+    assert(isPracticalKanji(ch, kanjiPayload.kanji), `Target kanji ${ch} must be practical (non-N5/N4, non-rare)`);
+  }
+  const transferQs = quizDeck.questions.filter((q) => q.type === 'transfer_reading');
+  assert(transferQs.length >= 4, 'Expected transfer_reading questions using unseen compounds');
+  for (const q of quizDeck.questions) {
+    assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
+    assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
+    if (q.type === 'transfer_reading' && q.sampleWord) {
+      assert.notEqual(q.transferWord, q.sampleWord, 'Transfer quiz word must differ from chapter word');
+    }
+  }
+  const srsPass = applyKanjiSrsResult({ ch: '隊', srsBox: 0, reps: 0, lapses: 0 }, { cleanPass: true, autoKnown: true, now: 1000 });
+  assert.equal(srsPass.status, 'known');
+  assert.equal(srsPass.srsBox, 1);
+  assert(srsPass.nextReviewAt > 1000);
+  const srsFail = applyKanjiSrsResult(srsPass, { cleanPass: false, autoKnown: true, now: 2000 });
+  assert.equal(srsFail.status, 'learning');
+  assert.equal(srsFail.srsBox, 0);
+  assert.equal(srsFail.lapses, 1);
+
+  const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
+  assert(distSw.includes('mt-jp-reader-v10') && distSw.includes('./js/study-engine.js'), 'Expected v10 SW & study-engine.js cached');
+  console.log('✓ v10 homophone, 100% kanji RU, idiom & active-recall study engine tests passed.');
+
   let totalDictToks = 0;
   let ruDictToks = 0;
+  let mt218Tot = 0;
+  let mt218Ru = 0;
   for (const c of manifest.chapters) {
     const ch = JSON.parse(fs.readFileSync(path.join(DIST, `data/chapters/${c.id}.json`), 'utf8'));
     for (const p of ch.paragraphs) {
       for (const t of p.t) {
         if (t.p || !t.d) continue;
         totalDictToks++;
-        if (dictById.get(t.d)?.ru?.length) ruDictToks++;
+        if (c.id === 'mt-218') mt218Tot++;
+        if (dictById.get(t.d)?.ru?.length) {
+          ruDictToks++;
+          if (c.id === 'mt-218') mt218Ru++;
+        }
       }
     }
   }
   const ruRatio = ruDictToks / Math.max(1, totalDictToks);
-  assert(ruRatio > 0.97, `Expected >97% Russian coverage across all 32 chapters, got ${(ruRatio * 100).toFixed(2)}%`);
-  console.log(`✓ Russian dictionary coverage across 32 chapters: ${(ruRatio * 100).toFixed(2)}% (${ruDictToks}/${totalDictToks}).`);
+  const ru218Ratio = mt218Ru / Math.max(1, mt218Tot);
+  assert(ruRatio >= 0.99, `Expected >=99% Russian coverage across all 32 chapters, got ${(ruRatio * 100).toFixed(2)}%`);
+  assert(ru218Ratio >= 0.995, `Expected >=99.5% Russian coverage in mt-218, got ${(ru218Ratio * 100).toFixed(2)}%`);
+  console.log(`✓ Russian dictionary coverage across 32 chapters: ${(ruRatio * 100).toFixed(2)}% (${ruDictToks}/${totalDictToks}), mt-218: ${(ru218Ratio * 100).toFixed(2)}%.`);
 
   console.log('=== 4. HTTP Smoke Test ===');
   const server = await startServer(4179);
   try {
-    for (const u of ['/', '/manifest.webmanifest', '/js/context-helper.js', '/data/manifest.json', '/data/dict-core.json.gz', '/data/novel-history.json.gz', '/data/chapters/mt-218.json']) {
+    for (const u of ['/', '/manifest.webmanifest', '/js/context-helper.js', '/js/study-engine.js', '/data/manifest.json', '/data/dict-core.json.gz', '/data/novel-history.json.gz', '/data/chapters/mt-218.json']) {
       const res = await fetch(`http://127.0.0.1:4179${u}`);
       assert.equal(res.status, 200, `Expected 200 for ${u}`);
       assert.equal(res.headers.get('content-encoding'), null, 'Must not double-encode .gz');

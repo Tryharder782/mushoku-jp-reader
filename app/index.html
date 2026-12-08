@@ -69,6 +69,7 @@
         </div>
       </div>
       <div class="pop-row pop-checks">
+        <label><input type="checkbox" id="chk-reading-parts" checked /> Читать по частям с тестом</label>
         <label><input type="checkbox" id="chk-hide-repeat" checked /> Скрывать повторную фуригану</label>
         <label><input type="checkbox" id="chk-hl-idioms" checked /> Идиомы (慣用句)</label>
         <label><input type="checkbox" id="chk-hl-literary" checked /> Книжные слова</label>
@@ -84,7 +85,9 @@
       <section id="view-reader" class="view active reader-layout">
         <div id="reader-scroll" class="reader-scroll">
           <div id="reader-chapter-head" class="chapter-head"></div>
+          <div id="reader-part-bar" class="part-bar hidden"></div>
           <article id="reader-content" class="reader-content" lang="ja"></article>
+          <div id="reader-part-checkpoint" class="part-checkpoint hidden"></div>
           <div id="reader-chapter-nav" class="chapter-footer-nav"></div>
         </div>
       </section>
@@ -141,7 +144,7 @@
               <button class="subtab-btn" data-study-tab="words">Мои слова</button>
               <button class="subtab-btn" data-study-tab="kanji">Мои кандзи</button>
               <button class="subtab-btn" data-study-tab="idioms">Идиомы</button>
-              <button class="subtab-btn" data-study-tab="cards">Карточки</button>
+              <button class="subtab-btn" data-study-tab="cards">Повторение</button>
             </div>
           </div>
 
@@ -183,6 +186,25 @@
             </div>
             <div class="setting-field">
               <label><input type="checkbox" id="set-show-rare-always" checked /> Всегда показывать фуригану на редких/литературных чтениях (даже если кандзи знакомый)</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Чтение по частям и закрепление кандзи</h3>
+            <p class="muted-sm">Делит длинные главы на короткие части (~20 полезных кандзи уровня N3–N1) и запускает мини-тест без контекста, чтобы вы реально запоминали чтение и смысл.</p>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-reading-parts" checked /> Разбивать главы на части с тестом кандзи после каждой части</label>
+            </div>
+            <div class="setting-field">
+              <label>Сколько кандзи закреплять за один мини-тест:</label>
+              <select id="set-quiz-size">
+                <option value="6">6 кандзи (~1 мин)</option>
+                <option value="8" selected>8 кандзи (рекомендуется · ~1.5 мин)</option>
+                <option value="12">12 кандзи (~2.5 мин)</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-auto-known" checked /> Скрывать фуригану на кандзи, пройденных с 1-й попытки (SRS)</label>
             </div>
           </div>
 
@@ -246,6 +268,9 @@
         </div>
       </aside>
     </main>
+
+    <!-- Active-Recall Kanji Checkpoint & SRS Quiz Modal -->
+    <div id="quiz-modal" class="quiz-modal hidden" role="dialog" aria-modal="true"></div>
 
     <!-- Mobile Bottom Navigation -->
     <nav class="bottom-nav" aria-label="Основная навигация">

@@ -311,6 +311,11 @@ export const REGISTER_META = {
     advice: 'Почтительная или скромная форма речи — важно для понимания иерархии.',
     color: 'keigo'
   },
+  onomatopoeia: {
+    label: 'Звукоподражание',
+    advice: 'Ономатопея (擬音語 / 擬態語) — передаёт звук, ощущение или образ действия; часто встречается в ранобэ и живой речи.',
+    color: 'onomatopoeia'
+  },
   literary: {
     label: 'Книжное / литературное',
     advice: 'В быту почти не говорят — встречается в книгах и публицистике; достаточно узнавать.',
@@ -348,6 +353,9 @@ export function classifyRegister(miscTags = [], fieldTags = [], isCommon = false
   }
   if (misc.has('hon') || misc.has('hum') || misc.has('pol')) {
     return 'keigo';
+  }
+  if (misc.has('on-mim')) {
+    return 'onomatopoeia';
   }
   if (misc.has('col') || misc.has('sl') || misc.has('fam') || misc.has('chn') || misc.has('male') || misc.has('fem') || misc.has('vulg')) {
     return 'colloquial';

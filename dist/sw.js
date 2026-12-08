@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-jp-reader-v9';
+const CACHE_NAME = 'mt-jp-reader-v10';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const SHELL_ASSETS = [
   './js/dict.js',
   './js/deconjugate.js',
   './js/jp-analyzer.js',
+  './js/study-engine.js',
   './js/importer.js',
   './js/llm.js',
   './vendor/jszip.min.js',

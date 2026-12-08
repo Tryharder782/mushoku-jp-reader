@@ -80,6 +80,9 @@ export const DEFAULT_SETTINGS = {
   hlGlossary: true,
   hlLearning: true,
   lastChapterId: 'mt-218',
+  readingMode: 'parts', // 'parts' | 'full'
+  quizSize: 8,
+  autoKnownOnQuizPass: true,
   llmProvider: 'gemini',
   llmKey: '',
   llmModel: 'gemini-2.5-flash',
@@ -99,10 +102,36 @@ export async function getScrollMap() {
   return (await txGet('kv', 'scrollMap')) || {};
 }
 
-export async function saveScrollPosition(chapterId, paraIdx, progressPct) {
+export async function saveScrollPosition(chapterId, paraIdx, progressPct, partIdx = null) {
   const map = await getScrollMap();
-  map[chapterId] = { paraIdx, progressPct, updatedAt: Date.now() };
+  const prev = map[chapterId] || {};
+  map[chapterId] = {
+    paraIdx,
+    progressPct,
+    partIdx: partIdx !== null && partIdx !== undefined ? partIdx : (prev.partIdx ?? 0),
+    updatedAt: Date.now()
+  };
   return txPut('kv', map, 'scrollMap');
+}
+
+export async function getPartProgressMap() {
+  return (await txGet('kv', 'partProgress')) || {};
+}
+
+export async function savePartProgress(chapterId, partIdx, resultObj = null) {
+  const map = await getPartProgressMap();
+  const cur = map[chapterId] || { lastPartIdx: 0, completed: {} };
+  cur.lastPartIdx = partIdx;
+  if (resultObj) {
+    cur.completed = cur.completed || {};
+    cur.completed[String(partIdx)] = {
+      ...resultObj,
+      passedAt: resultObj.passedAt || Date.now()
+    };
+  }
+  map[chapterId] = cur;
+  await txPut('kv', map, 'partProgress');
+  return map;
 }
 
 export async function getAllWordStates() {
@@ -129,12 +158,20 @@ export async function getAllKanjiStates() {
   return map;
 }
 
-export async function setKanjiState(ch, status) {
+export async function setKanjiState(ch, status, extra = null) {
   if (!status || status === 'unknown') {
     await txDelete('kanjiState', ch);
     return null;
   }
-  const rec = { ch, status, updatedAt: Date.now() };
+  const existing = await txGet('kanjiState', ch);
+  const now = Date.now();
+  const rec = {
+    ...(existing || {}),
+    ...(extra || {}),
+    ch,
+    status,
+    updatedAt: extra?.updatedAt || now
+  };
   await txPut('kanjiState', rec);
   return rec;
 }
@@ -186,9 +223,10 @@ export async function deleteAiThread(key) {
 }
 
 export async function exportFullBackup() {
-  const [settings, scrollMap, wordStates, kanjiStates, books, chapters] = await Promise.all([
+  const [settings, scrollMap, partProgress, wordStates, kanjiStates, books, chapters] = await Promise.all([
     loadSettings(),
     getScrollMap(),
+    getPartProgressMap(),
     txGetAll('wordState'),
     txGetAll('kanjiState'),
     txGetAll('books'),
@@ -199,6 +237,7 @@ export async function exportFullBackup() {
     exportedAt: new Date().toISOString(),
     settings,
     scrollMap,
+    partProgress,
     wordStates,
     kanjiStates,
     books,
@@ -210,6 +249,7 @@ export async function importFullBackup(data) {
   if (!data || data.version !== 1) throw new Error('Неверный формат резервной копии');
   if (data.settings) await saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
   if (data.scrollMap) await txPut('kv', data.scrollMap, 'scrollMap');
+  if (data.partProgress) await txPut('kv', data.partProgress, 'partProgress');
   for (const w of data.wordStates || []) await txPut('wordState', w);
   for (const k of data.kanjiStates || []) await txPut('kanjiState', k);
   for (const b of data.books || []) await txPut('books', b);
