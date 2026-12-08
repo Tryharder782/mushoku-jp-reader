@@ -175,20 +175,24 @@ export class DictionaryStore {
     const exactWords = [];
     const partialWords = [];
     for (const e of this.entries) {
+      const eHira = katakanaToHiragana(e.r);
       const kMatch = (e.k || []).some((kf) => kf === q || kf.startsWith(q));
-      const rMatch = e.r === qHira || e.r.startsWith(qHira);
-      if ((e.k || []).includes(q) || e.r === qHira) {
+      const rMatch = e.r === q || e.r.startsWith(q) || eHira === qHira || eHira.startsWith(qHira);
+      if ((e.k || []).includes(q) || e.r === q || eHira === qHira) {
         exactWords.push(e);
+        if (exactWords.length >= limit) break;
       } else if (kMatch || rMatch) {
-        partialWords.push(e);
+        if (partialWords.length < limit * 2) partialWords.push(e);
       } else if (isAsciiOrCyr && qLow.length >= 2) {
-        const hitRu = (e.ru || []).some((g) => g.toLowerCase().includes(qLow));
-        const hitEn = !hitRu && (e.en || []).some((g) => g.toLowerCase().includes(qLow));
-        if (hitRu || hitEn) partialWords.push(e);
+        if (partialWords.length < limit * 2) {
+          const hitRu = (e.ru || []).some((g) => g.toLowerCase().includes(qLow));
+          const hitEn = !hitRu && (e.en || []).some((g) => g.toLowerCase().includes(qLow));
+          if (hitRu || hitEn) partialWords.push(e);
+        }
       }
-      if (exactWords.length + partialWords.length >= limit * 2) break;
     }
 
+    exactWords.sort((a, b) => (b.c || 0) - (a.c || 0) || (b.j || 0) - (a.j || 0));
     partialWords.sort((a, b) => (b.c || 0) - (a.c || 0) || (b.j || 0) - (a.j || 0));
     const words = [...exactWords, ...partialWords].slice(0, limit);
 

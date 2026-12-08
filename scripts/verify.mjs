@@ -390,6 +390,12 @@ async function main() {
   }
   assert(!kanjiPayload.kanji['然'].ru.includes('и'), '然 gloss must not contain "и"');
   assert(kanjiPayload.kanji['雀'].ru.some((x) => x.includes('воробей')), '雀 gloss must contain воробей');
+  assert(!kanjiPayload.kanji['供'].ru.includes('настоящее'), '供 gloss must not be настоящее');
+  assert(!kanjiPayload.kanji['抱'].ru.includes('гейша'), '抱 gloss must not be гейша');
+  assert(!kanjiPayload.kanji['勤'].ru.some((x) => x.includes('проститут')), '勤 gloss must not include проститутки');
+  assert(!kanjiPayload.kanji['務'].ru.some((x) => x.includes('проститут')), '務 gloss must not include проститутки');
+  const charaSearch = store.search('キャラ', 10);
+  assert.equal(charaSearch.words[0]?.id, '1923480', 'Searching キャラ must rank キャラ (персонаж) #1 above 伽羅');
 
   // Verify expression / grammar idioms
   for (const exprPhrase of [
