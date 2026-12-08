@@ -37,6 +37,196 @@ export function hiraganaToKatakana(str) {
   return out;
 }
 
+const ROMAJI_3 = {
+  kya: 'きゃ', kyu: 'きゅ', kyo: 'きょ',
+  gya: 'ぎゃ', gyu: 'ぎゅ', gyo: 'ぎょ',
+  sha: 'しゃ', shi: 'し', shu: 'しゅ', she: 'しぇ', sho: 'しょ',
+  sya: 'しゃ', syu: 'しゅ', syo: 'しょ',
+  cha: 'ちゃ', chi: 'ち', chu: 'ちゅ', che: 'ちぇ', cho: 'ちょ',
+  tya: 'ちゃ', tyu: 'ちゅ', tyo: 'ちょ',
+  cya: 'ちゃ', cyu: 'ちゅ', cyo: 'ちょ',
+  tsu: 'つ',
+  nya: 'にゃ', nyu: 'にゅ', nyo: 'にょ',
+  hya: 'ひゃ', hyu: 'ひゅ', hyo: 'ひょ',
+  bya: 'びゃ', byu: 'びゅ', byo: 'びょ',
+  pya: 'ぴゃ', pyu: 'ぴゅ', pyo: 'ぴょ',
+  mya: 'みゃ', myu: 'みゅ', myo: 'みょ',
+  rya: 'りゃ', ryu: 'りゅ', ryo: 'りょ',
+  jya: 'じゃ', jyu: 'じゅ', jyo: 'じょ',
+  zya: 'じゃ', zyu: 'じゅ', zyo: 'じょ',
+  dya: 'ぢゃ', dyu: 'ぢゅ', dyo: 'ぢょ',
+  xtu: 'っ', ltu: 'っ', xts: null,
+  xya: 'ゃ', xyu: 'ゅ', xyo: 'ょ',
+  lya: 'ゃ', lyu: 'ゅ', lyo: 'ょ',
+  xwa: 'ゎ', lwa: 'ゎ'
+};
+
+const ROMAJI_2 = {
+  ka: 'か', ki: 'き', ku: 'く', ke: 'け', ko: 'こ',
+  ga: 'が', gi: 'ぎ', gu: 'ぐ', ge: 'げ', go: 'ご',
+  sa: 'さ', si: 'し', su: 'す', se: 'せ', so: 'そ',
+  za: 'ざ', zi: 'じ', zu: 'ず', ze: 'ぜ', zo: 'ぞ',
+  ja: 'じゃ', ji: 'じ', ju: 'じゅ', je: 'じぇ', jo: 'じょ',
+  ta: 'た', ti: 'ち', tu: 'つ', te: 'て', to: 'と',
+  da: 'だ', di: 'ぢ', du: 'づ', de: 'で', do: 'ど',
+  na: 'な', ni: 'に', nu: 'ぬ', ne: 'ね', no: 'の',
+  ha: 'は', hi: 'ひ', hu: 'ふ', he: 'へ', ho: 'ほ',
+  fa: 'ふぁ', fi: 'ふぃ', fu: 'ふ', fe: 'ふぇ', fo: 'ふぉ',
+  ba: 'ば', bi: 'び', bu: 'ぶ', be: 'べ', bo: 'ぼ',
+  pa: 'ぱ', pi: 'ぴ', pu: 'ぷ', pe: 'ぺ', po: 'ぽ',
+  ma: 'ま', mi: 'み', mu: 'む', me: 'め', mo: 'も',
+  ya: 'や', yu: 'ゆ', yo: 'よ',
+  ra: 'ら', ri: 'り', ru: 'る', re: 'れ', ro: 'ろ',
+  wa: 'わ', wi: 'うぃ', we: 'うぇ', wo: 'を',
+  va: 'ゔぁ', vi: 'ゔぃ', vu: 'ゔ', ve: 'ゔぇ', vo: 'ゔぉ',
+  xa: 'ぁ', xi: 'ぃ', xu: 'ぅ', xe: 'ぇ', xo: 'ぉ',
+  la: 'ぁ', li: 'ぃ', lu: 'ぅ', le: 'ぇ', lo: 'ぉ'
+};
+
+const ROMAJI_1 = { a: 'あ', i: 'い', u: 'う', e: 'え', o: 'お', '-': 'ー' };
+const DOUBLE_CONS = new Set(['k', 's', 't', 'p', 'c', 'g', 'z', 'd', 'b', 'f', 'h', 'j', 'm', 'r', 'v', 'w']);
+const VOWEL_OR_YN = new Set(['a', 'i', 'u', 'e', 'o', 'y', 'n']);
+
+/**
+ * Converts ASCII/fullwidth romaji (and optionally katakana when finalize=true) to hiragana.
+ * When finalize=false, incomplete trailing romaji clusters (e.g. 'sh', 'ky', 'n') stay intact for live typing.
+ */
+export function romajiToHiragana(input, { finalize = false } = {}) {
+  if (!input) return '';
+  let src = String(input)
+    .replace(/[\uFF21-\uFF3A\uFF41-\uFF5A]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xfee0))
+    .replace(/[\uFF0D]/g, '-')
+    .replace(/[’]/g, "'");
+
+  if (finalize) {
+    src = katakanaToHiragana(src).replace(/[\s\u3000・。、.,!?]/g, '');
+  }
+
+  let out = '';
+  let i = 0;
+  const len = src.length;
+
+  while (i < len) {
+    const ch = src[i];
+    if (!/[a-zA-Z'-]/.test(ch)) {
+      out += ch;
+      i++;
+      continue;
+    }
+
+    const c0 = ch.toLowerCase();
+    if (c0 === "'") {
+      i++;
+      continue;
+    }
+
+    if (c0 === 'n') {
+      const c1 = i + 1 < len ? src[i + 1].toLowerCase() : '';
+      if (!c1) {
+        if (finalize) {
+          out += 'ん';
+          i++;
+        } else {
+          out += src.slice(i);
+          break;
+        }
+        continue;
+      }
+      if (c1 === "'" || c1 === 'n') {
+        out += 'ん';
+        i += 2;
+        continue;
+      }
+      if (!/[a-z]/.test(c1)) {
+        if (finalize) {
+          out += 'ん';
+          i++;
+        } else {
+          out += ch;
+          i++;
+        }
+        continue;
+      }
+      if (!VOWEL_OR_YN.has(c1)) {
+        out += 'ん';
+        i++;
+        continue;
+      }
+    }
+
+    if (i + 2 < len && src.slice(i, i + 3).toLowerCase() === 'tch') {
+      out += 'っ';
+      i += 1;
+      continue;
+    }
+
+    if (i + 1 < len) {
+      const c1 = src[i + 1].toLowerCase();
+      if (c0 === c1 && DOUBLE_CONS.has(c0)) {
+        out += 'っ';
+        i++;
+        continue;
+      }
+    }
+
+    if (i + 3 < len && src.slice(i, i + 4).toLowerCase() === 'xtsu') {
+      out += 'っ';
+      i += 4;
+      continue;
+    }
+    if (i + 3 < len && src.slice(i, i + 4).toLowerCase() === 'ltsu') {
+      out += 'っ';
+      i += 4;
+      continue;
+    }
+
+    if (i + 2 < len) {
+      const s3 = src.slice(i, i + 3).toLowerCase();
+      if (ROMAJI_3[s3]) {
+        out += ROMAJI_3[s3];
+        i += 3;
+        continue;
+      }
+    }
+
+    if (i + 1 < len) {
+      const s2 = src.slice(i, i + 2).toLowerCase();
+      if (ROMAJI_2[s2]) {
+        out += ROMAJI_2[s2];
+        i += 2;
+        continue;
+      }
+    }
+
+    if (ROMAJI_1[c0]) {
+      out += ROMAJI_1[c0];
+      i++;
+      continue;
+    }
+
+    // Preserve partial trailing cluster during live typing
+    if (!finalize && /^[a-zA-Z]+$/.test(src.slice(i))) {
+      const tail = src.slice(i).toLowerCase();
+      const couldStart = Object.keys(ROMAJI_3).some((k) => k.startsWith(tail))
+        || Object.keys(ROMAJI_2).some((k) => k.startsWith(tail))
+        || tail === 'n' || tail === 'c' || tail === 'x' || tail === 'l';
+      if (couldStart) {
+        out += src.slice(i);
+        break;
+      }
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return finalize ? out.replace(/'/g, '') : out;
+}
+
+export function normalizeHiraganaAnswer(str) {
+  return romajiToHiragana(str, { finalize: true });
+}
+
 export function hasKanji(str) {
   return KANJI_RE.test(str || '');
 }

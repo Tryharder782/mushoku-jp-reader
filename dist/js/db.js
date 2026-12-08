@@ -84,6 +84,7 @@ export const DEFAULT_SETTINGS = {
   partKanjiTarget: 11,
   testSkipJlpt: 0, // 0 = ничего не пропускать, 5 = пропускать N5, 4 = N5+N4
   reviewQuota: 6,
+  enableCompoundTyping: true,
   quizSize: 11,
   autoKnownOnQuizPass: true,
   llmProvider: 'gemini',

@@ -1,4 +1,4 @@
-import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading } from './jp-analyzer.js';
+import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading, normalizeHiraganaAnswer } from './jp-analyzer.js';
 import { formatRuGloss } from './context-helper.js';
 
 const SCENE_DIVIDER_RE = /^[\s\u3000―—─\-=＝*＊・◆◇■□●○※]+$/;
@@ -1115,8 +1115,452 @@ function buildKanjiCardBundle({ ch, occ, dict, currentChIdx, familiarKanjiSet, s
   return cards;
 }
 
+const PURE_KANJI_2_4_RE = /^[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}$/;
+const PURE_KANJI_2_3_RE = /^[\u4E00-\u9FFF\u3400-\u4DBF]{2,3}$/;
+const surfaceDictCache = new WeakMap();
+
+function getDictEntriesByWord(word, dict) {
+  if (!word) return [];
+  if (dict?.bySurface?.get) return dict.bySurface.get(word) || [];
+  if (!dict?.entries?.length) return [];
+  let map = surfaceDictCache.get(dict);
+  if (!map) {
+    map = new Map();
+    for (const e of dict.entries) {
+      for (const kf of e?.k || []) {
+        let arr = map.get(kf);
+        if (!arr) {
+          arr = [];
+          map.set(kf, arr);
+        }
+        arr.push(e);
+      }
+    }
+    surfaceDictCache.set(dict, map);
+  }
+  return map.get(word) || [];
+}
+
+function cleanCompoundGloss(entry) {
+  for (const raw of entry?.ru || []) {
+    const cleaned = formatRuGloss(raw)
+      .replace(/^(?:\d+\)\s*|\([^)]+\)\s*|〜[^\s:]+:\s*,?\s*)+/g, '')
+      .replace(/[\[\]]/g, '')
+      .split(/[;]/)[0]
+      .replace(/\s+/g, ' ')
+      .replace(/^[,:\s]+|[,:\s]+$/g, '')
+      .trim();
+    if (!cleaned || cleaned.length < 3 || /^см\.?\b/i.test(cleaned) || /^\([^)]+\)$/.test(cleaned)) continue;
+    return cleaned.slice(0, 68);
+  }
+  return '';
+}
+
+function collectAcceptedReadings(word, primaryReading, dict) {
+  const out = [];
+  const seen = new Set();
+  const add = (r) => {
+    const norm = normalizeHiraganaAnswer(String(r || ''));
+    if (!norm || !/^[ぁ-ゖー]+$/.test(norm) || seen.has(norm)) return;
+    seen.add(norm);
+    out.push(norm);
+  };
+  add(primaryReading);
+  for (const e of getDictEntriesByWord(word, dict)) {
+    if (!e || e.reg === 'archaic' || !e.k?.includes(word)) continue;
+    add(e.r);
+    for (const alt of e.ra || []) add(alt);
+  }
+  return out;
+}
+
+function buildCompoundKanjiBreakdown(word, reading, kanjiMap) {
+  const al = alignWordReading(word, reading, kanjiMap);
+  return al
+    .filter((seg) => seg?.char)
+    .map((seg) => {
+      const kInfo = kanjiMap?.[seg.char];
+      return {
+        ch: seg.char,
+        reading: katakanaToHiragana(seg.matched || ''),
+        baseReading: katakanaToHiragana(seg.baseReading || seg.matched || ''),
+        meaning: conciseKanjiMeaning(kInfo)
+      };
+    });
+}
+
+function addAlignedKanjiReadings(surface, reading, kanjiMap, seenReadsMap) {
+  if (!surface || !reading) return;
+  const al = alignWordReading(surface, katakanaToHiragana(reading), kanjiMap);
+  for (const seg of al) {
+    if (!seg?.char) continue;
+    let set = seenReadsMap.get(seg.char);
+    if (!set) {
+      set = new Set();
+      seenReadsMap.set(seg.char, set);
+    }
+    if (seg.baseReading) set.add(katakanaToHiragana(seg.baseReading));
+    if (seg.matched) set.add(katakanaToHiragana(seg.matched));
+  }
+}
+
 /**
- * Interleaves questions cleanly so the same kanji is never tested back-to-back.
+ * Extracts multi-kanji compound words seen directly in the current part for free-recall hiragana typing.
+ */
+export function extractPartCompounds(chapter, part, dict, targetSet = new Set()) {
+  const kanjiMap = dict?.kanjiMap || {};
+  const paragraphs = chapter?.paragraphs || [];
+  const start = Math.max(0, part?.start ?? 0);
+  const end = Math.min(paragraphs.length, part?.end ?? paragraphs.length);
+
+  const byWord = new Map();
+  const considerWord = (word, rawReading, rawEntry) => {
+    if (!word || !PURE_KANJI_2_4_RE.test(word) || byWord.has(word)) return;
+    const chars = [...word];
+    if (new Set(chars).size < 2 || word.includes('々')) return;
+
+    const entries = getDictEntriesByWord(word, dict);
+    const primaryEntry = (rawEntry?.ru?.length ? rawEntry : null)
+      || entries.find((e) => e.k?.[0] === word && cleanCompoundGloss(e))
+      || entries.find((e) => e.k?.includes(word) && cleanCompoundGloss(e))
+      || entries[0];
+
+    const read = normalizeHiraganaAnswer(rawReading || primaryEntry?.r || '');
+    if (!read || !/^[ぁ-ゖー]+$/.test(read)) return;
+
+    const al = alignWordReading(word, read, kanjiMap);
+    if (al.length !== chars.length) return;
+    if (al.some((a) => !a.matched || a.baseReading === null || a.type === 'составное')) return;
+
+    const wordMeaning = cleanCompoundGloss(primaryEntry);
+    const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
+    if (targetSet.size > 0 && targetHitCount === 0) return;
+
+    const acceptedReadings = collectAcceptedReadings(word, read, dict);
+    const sc =
+      targetHitCount * 40 +
+      (wordMeaning ? 35 : 0) +
+      (chars.length <= 3 ? 25 : 0) +
+      (chars.length === 2 ? 10 : 0) +
+      (primaryEntry?.c ? 12 : 0);
+
+    byWord.set(word, {
+      word,
+      ch: chars.find((c) => targetSet.has(c)) || chars[0],
+      kanjiList: chars,
+      reading: read,
+      acceptedReadings: acceptedReadings.length ? acceptedReadings : [read],
+      wordMeaning,
+      kanjiBreakdown: buildCompoundKanjiBreakdown(word, read, kanjiMap),
+      sc
+    });
+  };
+
+  for (let i = start; i < end; i++) {
+    for (const tok of paragraphs[i]?.t || []) {
+      const surf = tok.s || '';
+      if (!hasKanji(surf)) continue;
+      if (PURE_KANJI_2_4_RE.test(surf)) {
+        const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
+        considerWord(surf, tok.r || entry?.r || '', entry);
+      } else {
+        // Handle katakana+kanji nouns such as ラノア魔法大学 -> 魔法大学 if listed cleanly in dictionary
+        const matches = surf.match(/[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}/g) || [];
+        for (const sub of matches) {
+          const hitEntry = getDictEntriesByWord(sub, dict).find((e) => e.k?.includes(sub) && cleanCompoundGloss(e));
+          if (hitEntry) considerWord(sub, hitEntry.r, hitEntry);
+        }
+      }
+    }
+  }
+
+  return [...byWord.values()].sort((a, b) => b.sc - a.sc || a.word.length - b.word.length);
+}
+
+/**
+ * Discovers unseen 2-3 kanji dictionary compounds built strictly from kanji already encountered
+ * by the reader up to this point, rejecting jukujikun traps so reading & meaning follow compositionally.
+ */
+export function findSynthesisCompounds({
+  chapter,
+  part,
+  dict,
+  kanjiStates = null,
+  targetSet = new Set(),
+  reviewSet = new Set(),
+  currentChIdx = 0,
+  exposedOverride = null,
+  seed = ''
+}) {
+  const kanjiMap = dict?.kanjiMap || {};
+  if (!dict?.kanjiToEntries?.size && dict?.entries?.length && typeof dict.buildKanjiIndex === 'function') {
+    dict.buildKanjiIndex();
+  }
+
+  const exposed = new Set(exposedOverride || []);
+  const seenReads = new Map();
+  const seenWords = new Set();
+  const partSurfs = [];
+  const endPara = chapter?.paragraphs ? Math.min(chapter.paragraphs.length, part?.end ?? chapter.paragraphs.length) : 0;
+  const startPara = Math.max(0, part?.start ?? 0);
+
+  if (chapter?.paragraphs && !exposedOverride) {
+    for (let i = 0; i < endPara; i++) {
+      for (const tok of chapter.paragraphs[i]?.t || []) {
+        const s = tok.s || '';
+        if (s) {
+          seenWords.add(s);
+          if (i >= startPara) partSurfs.push(s);
+        }
+        if (tok.b) seenWords.add(tok.b);
+        for (const k of extractKanjiChars(s)) exposed.add(k);
+        if (tok.r) addAlignedKanjiReadings(s, tok.r, kanjiMap, seenReads);
+      }
+    }
+  }
+
+  if (dict?.novelHistory?.kanji && !exposedOverride) {
+    const chLimit = currentChIdx >= 0 ? currentChIdx : 0;
+    for (const [kch, occs] of Object.entries(dict.novelHistory.kanji)) {
+      if (!Array.isArray(occs)) continue;
+      for (const occ of occs) {
+        if (!Array.isArray(occ) || occ.length < 4) continue;
+        if (occ[0] < chLimit || (occ[0] === chLimit && occ[1] < endPara)) {
+          exposed.add(kch);
+          addAlignedKanjiReadings(occ[2], occ[3], kanjiMap, seenReads);
+        }
+      }
+    }
+  }
+
+  if (dict?.novelHistory?.words && !exposedOverride) {
+    const chLimit = currentChIdx >= 0 ? currentChIdx : 0;
+    for (const [w, occs] of Object.entries(dict.novelHistory.words)) {
+      if (Array.isArray(occs) && occs.some((o) => o[0] < chLimit || (o[0] === chLimit && o[1] < endPara))) {
+        seenWords.add(w);
+      }
+    }
+  }
+
+  if (kanjiStates) {
+    for (const st of kanjiStates.values()) {
+      if (!st?.ch) continue;
+      if (exposedOverride) {
+        exposed.add(st.ch);
+        continue;
+      }
+      if (st.firstChapterId && chapter?.id && st.firstChapterId !== chapter.id) {
+        exposed.add(st.ch);
+      } else if (typeof st.firstPartStart === 'number' && st.firstPartStart < startPara) {
+        exposed.add(st.ch);
+      }
+    }
+  }
+
+  const activeSet = new Set([...targetSet, ...reviewSet]);
+  const poolKanji = activeSet.size ? [...activeSet] : [...exposed];
+  if (!exposed.size || !poolKanji.length) return [];
+
+  const candidates = new Map();
+  for (const anchor of poolKanji) {
+    const list = dict?.kanjiToEntries?.get?.(anchor) || [];
+    for (const e of list) {
+      if (!e || (!e.c && !e.j) || e.reg === 'archaic' || !e.k?.length || !e.r || !e.ru?.length) continue;
+      const w = e.k[0];
+      if (!PURE_KANJI_2_3_RE.test(w) || candidates.has(w) || seenWords.has(w)) continue;
+      if (partSurfs.some((ps) => ps.includes(w))) continue;
+
+      const chars = [...w];
+      if (new Set(chars).size < 2 || w.includes('々')) continue;
+      if (!chars.every((c) => exposed.has(c))) continue;
+      if (activeSet.size && !chars.some((c) => activeSet.has(c))) continue;
+
+      const wordMeaning = cleanCompoundGloss(e);
+      if (!wordMeaning) continue;
+
+      const read = normalizeHiraganaAnswer(e.r);
+      if (!read || !/^[ぁ-ゖー]+$/.test(read)) continue;
+
+      // Reject jukujikun / irregular homograph words (e.g. 大人 = おとな vs たいじん)
+      const homographs = getDictEntriesByWord(w, dict);
+      const hasJukujikun = homographs.some((alt) => {
+        if (!alt || alt.reg === 'archaic' || (!alt.c && !alt.j) || !alt.k?.includes(w)) return false;
+        const altRead = normalizeHiraganaAnswer(alt.r);
+        if (!altRead) return false;
+        const altAl = alignWordReading(w, altRead, kanjiMap);
+        return !altAl.length || altAl.some((seg) => seg.type === 'составное' || !seg.matched || seg.baseReading === null);
+      });
+      if (hasJukujikun) continue;
+
+      const al = alignWordReading(w, read, kanjiMap);
+      if (al.length !== chars.length) continue;
+      if (al.some((a) => !a.matched || a.baseReading === null || a.type === 'составное' || (a.tier || 3) > 2)) continue;
+
+      const allOn = al.every((a) => a.type === 'онъёми');
+      const allKun = al.every((a) => a.type === 'кунъёми');
+      const allTier1 = al.every((a) => a.tier === 1);
+      let seenMatchCount = 0;
+      for (const a of al) {
+        const sr = seenReads.get(a.char);
+        if (sr && (sr.has(katakanaToHiragana(a.baseReading)) || sr.has(katakanaToHiragana(a.matched)))) {
+          seenMatchCount++;
+        }
+      }
+      const targetHitCount = chars.filter((c) => activeSet.has(c)).length;
+      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
+
+      const sc =
+        seenMatchCount * 45 +
+        targetHitCount * 35 +
+        (allOn ? 50 : (allKun ? 15 : -25)) +
+        (allTier1 ? 25 : 0) +
+        (e.c ? 25 : 0) +
+        (!inVol20 ? 15 : 0) +
+        (chars.length === 2 ? 12 : 4) -
+        (e.reg === 'literary' ? 14 : 0);
+
+      const acceptedReadings = collectAcceptedReadings(w, read, dict);
+      candidates.set(w, {
+        word: w,
+        ch: chars.find((c) => activeSet.has(c)) || chars[0],
+        kanjiList: chars,
+        reading: read,
+        acceptedReadings: acceptedReadings.length ? acceptedReadings : [read],
+        wordMeaning,
+        kanjiBreakdown: buildCompoundKanjiBreakdown(w, read, kanjiMap),
+        sc
+      });
+    }
+  }
+
+  const ranked = [...candidates.values()].sort((a, b) => b.sc - a.sc || a.word.localeCompare(b.word));
+  if (ranked.length <= 4) return ranked;
+  const top = [
+    ...ranked.slice(0, 3),
+    ...deterministicShuffle(ranked.slice(3, 14), `${seed}:synth`),
+    ...ranked.slice(14)
+  ];
+  // Prefer distinct anchor kanji near the top so synthesis questions span multiple part kanji
+  const spread = [];
+  const usedFirstCh = new Set();
+  const deferred = [];
+  for (const item of top) {
+    if (!usedFirstCh.has(item.ch)) {
+      usedFirstCh.add(item.ch);
+      spread.push(item);
+    } else {
+      deferred.push(item);
+    }
+  }
+  return [...spread, ...deferred];
+}
+
+function pickCompoundMeaningDistractors({ targetWord, correctMeaning, kanjiList, dict, seed = '' }) {
+  const candMap = new Map();
+  for (const kch of kanjiList || []) {
+    for (const e of dict?.kanjiToEntries?.get?.(kch) || []) {
+      const w = e?.k?.[0];
+      if (!w || w === targetWord || !PURE_KANJI_2_3_RE.test(w) || candMap.has(w)) continue;
+      if (e.reg === 'archaic' || (!e.c && !e.j)) continue;
+      const m = cleanCompoundGloss(e);
+      if (!m || meaningsOverlap(m, correctMeaning)) continue;
+      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: (e.c ? 40 : 15) });
+    }
+  }
+  if (candMap.size < 8 && dict?.entries?.length) {
+    for (const e of dict.entries) {
+      if (!e || !e.c || e.reg === 'archaic') continue;
+      const w = e.k?.[0];
+      if (!w || w === targetWord || !PURE_KANJI_2_3_RE.test(w) || candMap.has(w)) continue;
+      const m = cleanCompoundGloss(e);
+      if (!m || meaningsOverlap(m, correctMeaning)) continue;
+      candMap.set(w, { word: w, reading: katakanaToHiragana(e.r || ''), meaning: m, sc: 10 });
+      if (candMap.size >= 24) break;
+    }
+  }
+
+  const ranked = [...candMap.values()].sort((a, b) => b.sc - a.sc);
+  const pool = [
+    ...ranked.slice(0, 2),
+    ...deterministicShuffle(ranked.slice(2, 12), `${seed}:${targetWord}:cmpopt`),
+    ...ranked.slice(12)
+  ];
+
+  const chosen = [];
+  for (const item of pool) {
+    if (chosen.some((x) => meaningsOverlap(x.meaning, item.meaning))) continue;
+    chosen.push(item);
+    if (chosen.length >= 3) break;
+  }
+  const fallbacks = ['документ, бумага', 'правило, порядок', 'исследование', 'соглашение'];
+  for (const fb of fallbacks) {
+    if (chosen.length >= 3) break;
+    if (!meaningsOverlap(fb, correctMeaning) && !chosen.some((x) => meaningsOverlap(x.meaning, fb))) {
+      chosen.push({ word: '', reading: '', meaning: fb });
+    }
+  }
+
+  return {
+    options: deterministicShuffle([correctMeaning, ...chosen.slice(0, 3).map((x) => x.meaning)], `${seed}:${targetWord}:cmp`),
+    confusableCompounds: chosen.filter((x) => x.word).slice(0, 3)
+  };
+}
+
+function makeCompoundTypingQuestion({ comp, origin = 'novel' }) {
+  const isSynth = origin === 'synthesis';
+  return {
+    id: `${comp.ch}:ct:${origin}:${comp.word}`,
+    ch: comp.ch,
+    word: comp.word,
+    kanjiList: comp.kanjiList,
+    stage: 3,
+    type: 'compound_typing',
+    compoundOrigin: origin,
+    source: 'compound',
+    fromNovel: !isSynth,
+    formBadge: isSynth ? '🧩 Синтез кандзи · ввод чтения' : '⌨️ Ввод чтения · из ранобэ',
+    promptLabel: isSynth
+      ? 'Новое слово из изученных кандзи — напишите полное чтение хираганой'
+      : 'Напишите полное чтение сочетания из главы на хирагане',
+    correct: comp.reading,
+    acceptedReadings: comp.acceptedReadings,
+    wordMeaning: comp.wordMeaning,
+    kanjiBreakdown: comp.kanjiBreakdown,
+    options: []
+  };
+}
+
+function makeCompoundMeaningQuestion({ comp, dict, seed = '' }) {
+  const { options, confusableCompounds } = pickCompoundMeaningDistractors({
+    targetWord: comp.word,
+    correctMeaning: comp.wordMeaning,
+    kanjiList: comp.kanjiList,
+    dict,
+    seed
+  });
+  return {
+    id: `${comp.ch}:cm:synthesis:${comp.word}`,
+    ch: comp.ch,
+    word: comp.word,
+    kanjiList: comp.kanjiList,
+    stage: 3,
+    type: 'compound_meaning',
+    compoundOrigin: 'synthesis',
+    source: 'compound',
+    fromNovel: false,
+    formBadge: '🧩 Синтез кандзи · значение',
+    promptLabel: 'Определите значение незнакомого сочетания по смыслу его кандзи',
+    correct: comp.wordMeaning,
+    wordReading: comp.reading,
+    wordMeaning: comp.wordMeaning,
+    options,
+    kanjiBreakdown: comp.kanjiBreakdown,
+    confusableCompounds
+  };
+}
+
+/**
+ * Interleaves questions cleanly so the same kanji (and same compound word) are never tested back-to-back.
  */
 function interleaveWithSpacing(waves, seed) {
   const flatWaves = waves.map((w) => deterministicShuffle(w, seed));
@@ -1126,6 +1570,7 @@ function interleaveWithSpacing(waves, seed) {
   const result = [];
   const pending = [...merged];
   const recent = [];
+  const recentWords = [];
 
   while (pending.length) {
     let pickIdx = -1;
@@ -1133,17 +1578,24 @@ function interleaveWithSpacing(waves, seed) {
       pickIdx = pending.findIndex((q) => q.source === 'part');
     }
     if (pickIdx < 0) {
-      pickIdx = pending.findIndex((q) => !recent.includes(q.ch));
+      pickIdx = pending.findIndex((q) => !recent.includes(q.ch) && (!q.word || !recentWords.includes(q.word)));
+    }
+    if (pickIdx < 0) {
+      pickIdx = pending.findIndex((q) => !recent.includes(q.ch) && (!q.word || q.word !== result[result.length - 1]?.word));
     }
     if (pickIdx < 0) {
       // Relax cooldown if fewer distinct kanji remain
-      pickIdx = pending.findIndex((q) => result.length === 0 || q.ch !== result[result.length - 1].ch);
+      pickIdx = pending.findIndex((q) => result.length === 0 || (q.ch !== result[result.length - 1].ch && (!q.word || q.word !== result[result.length - 1].word)));
       if (pickIdx < 0) pickIdx = 0;
     }
     const [picked] = pending.splice(pickIdx, 1);
     result.push(picked);
     recent.push(picked.ch);
     if (recent.length > 3) recent.shift();
+    if (picked.word) {
+      recentWords.push(picked.word);
+      if (recentWords.length > 4) recentWords.shift();
+    }
   }
   return result;
 }
@@ -1289,10 +1741,60 @@ export function buildPartQuizDeck({
     }
   }
 
+  let compoundTypingCount = 0;
+  let synthesisCount = 0;
+  const synthesisWords = [];
+
+  if (settings.enableCompoundTyping !== false && (targetItems.length > 0 || reviewItems.length > 0)) {
+    const novelCompounds = extractPartCompounds(chapter, part, dict, targetSet).slice(0, 3);
+    for (let idx = 0; idx < novelCompounds.length; idx++) {
+      const card = makeCompoundTypingQuestion({ comp: novelCompounds[idx], origin: 'novel' });
+      if (idx === 0) wave2.push(card);
+      else wave3.push(card);
+      compoundTypingCount++;
+    }
+
+    const reviewSet = new Set(reviewItems.map((x) => x.ch));
+    const synthPool = findSynthesisCompounds({
+      chapter,
+      part,
+      dict,
+      kanjiStates,
+      targetSet,
+      reviewSet,
+      currentChIdx,
+      seed
+    });
+    const synthTyping = synthPool.slice(0, 2);
+    const synthTypingWords = new Set(synthTyping.map((x) => x.word));
+    const synthMeaning = synthPool.filter((x) => !synthTypingWords.has(x.word)).slice(0, 2);
+    if (synthMeaning.length < 2 && synthTyping.length) {
+      for (const extra of synthTyping) {
+        if (synthMeaning.length >= 2 || synthMeaning.some((x) => x.word === extra.word)) break;
+        synthMeaning.push(extra);
+      }
+    }
+
+    for (const comp of synthTyping) {
+      wave3.push(makeCompoundTypingQuestion({ comp, origin: 'synthesis' }));
+      compoundTypingCount++;
+      synthesisCount++;
+      if (!synthesisWords.includes(comp.word)) synthesisWords.push(comp.word);
+    }
+    for (const comp of synthMeaning) {
+      wave3.push(makeCompoundMeaningQuestion({ comp, dict, seed }));
+      synthesisCount++;
+      if (!synthesisWords.includes(comp.word)) synthesisWords.push(comp.word);
+    }
+  }
+
   return {
     targetKanji: targetItems.map((x) => x.ch),
     reviewKanji: reviewItems.map((x) => x.ch),
     dueSrsKanji: reviewItems.map((x) => x.ch),
+    compoundTypingCount,
+    synthesisCount,
+    synthesisWords,
     allCandidateCount: targetItems.length,
     skippedRareCount: 0,
     occMap,
@@ -1303,7 +1805,7 @@ export function buildPartQuizDeck({
 /**
  * Builds a context-free SRS review deck from overdue or 'learning' kanji in user's progress.
  */
-export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 0, now = Date.now() }) {
+export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 0, settings = {}, now = Date.now() }) {
   const kanjiMap = dict?.kanjiMap || {};
   const familiarKanjiSet = new Set();
   for (const kch of kanjiStates?.keys?.() || []) familiarKanjiSet.add(kch);
@@ -1347,6 +1849,34 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
       if (c.stage === 1) wave1.push(c);
       else if (c.stage === 2) wave2.push(c);
       else wave3.push(c);
+    }
+  }
+
+  if (settings?.enableCompoundTyping !== false && picked.length >= 2) {
+    const exposedOverride = new Set(
+      [...(kanjiStates?.values?.() || [])]
+        .filter((st) => st?.ch && (st.status === 'known' || st.status === 'learning'))
+        .map((st) => st.ch)
+    );
+    const activeSet = new Set(picked.map((x) => x.ch));
+    const synthPool = findSynthesisCompounds({
+      chapter: null,
+      part: null,
+      dict,
+      kanjiStates,
+      targetSet: activeSet,
+      reviewSet: new Set(),
+      currentChIdx: 999,
+      exposedOverride,
+      seed
+    });
+    if (synthPool[0]) {
+      wave3.push(makeCompoundTypingQuestion({ comp: synthPool[0], origin: 'synthesis' }));
+    }
+    if (synthPool[1]) {
+      wave3.push(makeCompoundMeaningQuestion({ comp: synthPool[1], dict, seed }));
+    } else if (synthPool[0]) {
+      wave3.push(makeCompoundMeaningQuestion({ comp: synthPool[0], dict, seed }));
     }
   }
 

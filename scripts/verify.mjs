@@ -13,7 +13,9 @@ import {
   applyFuriganaVisibility,
   getFuriganaDedupKeys,
   decomposeCompoundWord,
-  tokenizeParagraphOffline
+  tokenizeParagraphOffline,
+  romajiToHiragana,
+  normalizeHiraganaAnswer
 } from '../app/js/jp-analyzer.js';
 import { DictionaryStore } from '../app/js/dict.js';
 import { formatRuGloss, analyzeWordContext, analyzeKanjiContext } from '../app/js/context-helper.js';
@@ -470,9 +472,15 @@ async function main() {
   let hasOutsideCard = false;
   for (let qi = 0; qi < deckP1.questions.length; qi++) {
     const q = deckP1.questions[qi];
-    assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
-    assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
-    if (q.type === 'meaning') {
+    if (q.type === 'compound_typing') {
+      assert.equal(q.options.length, 0, `Typing question ${q.id} must have 0 options`);
+      assert(Array.isArray(q.acceptedReadings) && q.acceptedReadings.includes(q.correct), `Typing question ${q.id} must include correct reading`);
+      assert(/^[ぁ-ゖー]+$/.test(q.correct), `Typing question ${q.id} must use hiragana answer, got ${q.correct}`);
+    } else {
+      assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
+      assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
+    }
+    if (q.type === 'meaning' || q.type === 'compound_meaning') {
       assert(!q.options.some((o) => o.toLowerCase().includes('уст.')), `Meaning distractor in ${q.id} must not be "уст."`);
     }
     if (q.type === 'transfer_reading') {
@@ -485,6 +493,9 @@ async function main() {
     }
     if (qi > 0) {
       assert.notEqual(q.ch, deckP1.questions[qi - 1].ch, `Consecutive questions ${qi - 1} & ${qi} must not repeat ${q.ch}`);
+      if (q.word && deckP1.questions[qi - 1].word) {
+        assert.notEqual(q.word, deckP1.questions[qi - 1].word, `Consecutive questions ${qi - 1} & ${qi} must not repeat word ${q.word}`);
+      }
     }
   }
   assert(hasNovelCard && hasOutsideCard, 'Quiz must mix novel words (without context) and outside-novel compounds');
@@ -600,9 +611,49 @@ async function main() {
   assert(deckP2Cycle.reviewKanji.includes('法'), 'Box-1 passed kanji 法 from Part 1 (step 0) must return in Part 2 (step 1)');
   assert.equal(deckP2Cycle.questions[0].source, 'part', 'Question 1 must lead with a current-part kanji');
 
+  // v13 Romaji/Hiragana input & compound synthesis verification
+  assert.equal(normalizeHiraganaAnswer('kenkyuushitsu'), 'けんきゅうしつ');
+  assert.equal(normalizeHiraganaAnswer('gakkyuu'), 'がっきゅう');
+  assert.equal(normalizeHiraganaAnswer('rippou'), 'りっぽう');
+  assert.equal(normalizeHiraganaAnswer("fun'iki"), 'ふんいき');
+  assert.equal(normalizeHiraganaAnswer('houjin'), 'ほうじん');
+  assert.equal(normalizeHiraganaAnswer('besshitsu'), 'べっしつ');
+  assert.equal(normalizeHiraganaAnswer('matcha'), 'まっちゃ');
+  assert.equal(normalizeHiraganaAnswer('ケンキュウシツ'), 'けんきゅうしつ');
+  assert.equal(normalizeHiraganaAnswer('けんきゅうしつ'), 'けんきゅうしつ');
+  assert.equal(romajiToHiragana('kenkyuush', { finalize: false }), 'けんきゅうsh');
+
+  assert.equal(deckP1.questions[0].source, 'part', 'Part 1 Q1 must start with a Part 1 single kanji');
+  const qKenkyu = deckP1.questions.find((q) => q.type === 'compound_typing' && q.word === '研究室');
+  assert(qKenkyu, 'Expected Part 1 compound_typing question for 研究室');
+  assert.equal(qKenkyu.correct, 'けんきゅうしつ');
+  assert(qKenkyu.acceptedReadings.includes('けんきゅうしつ'));
+  assert.equal(qKenkyu.kanjiBreakdown.length, 3);
+  assert.equal(qKenkyu.options.length, 0);
+
+  const part1Tokens = new Set();
+  const part1KanjiExposed = new Set();
+  for (let pi = adaptParts[0].start; pi < adaptParts[0].end; pi++) {
+    for (const tok of ch218.paragraphs[pi].t || []) {
+      if (tok.s) part1Tokens.add(tok.s);
+      if (tok.b) part1Tokens.add(tok.b);
+      for (const ch of [...(tok.s || '')]) {
+        if (/[\u4E00-\u9FFF\u3400-\u4DBF]/.test(ch)) part1KanjiExposed.add(ch);
+      }
+    }
+  }
+  const synthCardsP1 = deckP1.questions.filter((q) => q.compoundOrigin === 'synthesis');
+  assert(synthCardsP1.some((q) => q.type === 'compound_typing'), 'Expected synthesis compound_typing card in Part 1 quiz');
+  assert(synthCardsP1.some((q) => q.type === 'compound_meaning'), 'Expected synthesis compound_meaning card in Part 1 quiz');
+  for (const sc of synthCardsP1) {
+    assert(sc.kanjiList.every((kch) => part1KanjiExposed.has(kch)), `Synthesis word ${sc.word} must use only kanji already seen in Part 1`);
+    assert(!part1Tokens.has(sc.word), `Synthesis word ${sc.word} must not have appeared literally in Part 1`);
+    assert.notEqual(sc.word, '大人', 'Jukujikun trap 大人 must be excluded from synthesis');
+  }
+
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v12') && distSw.includes('./js/study-engine.js'), 'Expected v12 SW & study-engine.js cached');
-  console.log('✓ v12 adaptive 100%-coverage parts, chronological gating, visual distractors, multi-form & cross-part/chapter SRS tests passed.');
+  assert(distSw.includes('mt-jp-reader-v13') && distSw.includes('./js/study-engine.js'), 'Expected v13 SW & study-engine.js cached');
+  console.log('✓ v13 adaptive parts, hiragana compound typing, cross-kanji synthesis, visual distractors & SRS tests passed.');
 
   let totalDictToks = 0;
   let ruDictToks = 0;
