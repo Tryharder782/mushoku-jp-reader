@@ -81,7 +81,10 @@ export const DEFAULT_SETTINGS = {
   hlLearning: true,
   lastChapterId: 'mt-218',
   readingMode: 'parts', // 'parts' | 'full'
-  quizSize: 8,
+  partKanjiTarget: 11,
+  testSkipJlpt: 0, // 0 = ничего не пропускать, 5 = пропускать N5, 4 = N5+N4
+  reviewQuota: 6,
+  quizSize: 11,
   autoKnownOnQuizPass: true,
   llmProvider: 'gemini',
   llmKey: '',
@@ -114,14 +117,47 @@ export async function saveScrollPosition(chapterId, paraIdx, progressPct, partId
   return txPut('kv', map, 'scrollMap');
 }
 
+export async function getStudyStep() {
+  const n = await txGet('kv', 'studyStep');
+  return typeof n === 'number' && !Number.isNaN(n) ? n : 0;
+}
+
+export async function incrementStudyStep() {
+  const next = (await getStudyStep()) + 1;
+  await txPut('kv', next, 'studyStep');
+  return next;
+}
+
 export async function getPartProgressMap() {
   return (await txGet('kv', 'partProgress')) || {};
 }
 
-export async function savePartProgress(chapterId, partIdx, resultObj = null) {
+export async function savePartProgress(chapterId, partIdx, resultObj = null, lockedSpan = null) {
   const map = await getPartProgressMap();
-  const cur = map[chapterId] || { lastPartIdx: 0, completed: {} };
+  const cur = map[chapterId] || { lastPartIdx: 0, completed: {}, lockedParts: [] };
   cur.lastPartIdx = partIdx;
+  if (!Array.isArray(cur.lockedParts)) cur.lockedParts = [];
+
+  if (lockedSpan && typeof lockedSpan.start === 'number' && typeof lockedSpan.end === 'number' && lockedSpan.end > lockedSpan.start) {
+    const existingIdx = cur.lockedParts.findIndex((sp) => sp.start === lockedSpan.start);
+    if (existingIdx >= 0) {
+      cur.lockedParts[existingIdx] = { start: lockedSpan.start, end: lockedSpan.end };
+    } else {
+      cur.lockedParts.push({ start: lockedSpan.start, end: lockedSpan.end });
+    }
+    cur.lockedParts.sort((a, b) => a.start - b.start);
+    // Prune any overlaps or gaps after this point only if strictly overlapping
+    const clean = [];
+    for (const sp of cur.lockedParts) {
+      if (!clean.length) {
+        if (sp.start === 0) clean.push(sp);
+      } else if (sp.start === clean[clean.length - 1].end) {
+        clean.push(sp);
+      }
+    }
+    if (clean.length) cur.lockedParts = clean;
+  }
+
   if (resultObj) {
     cur.completed = cur.completed || {};
     cur.completed[String(partIdx)] = {
@@ -223,10 +259,11 @@ export async function deleteAiThread(key) {
 }
 
 export async function exportFullBackup() {
-  const [settings, scrollMap, partProgress, wordStates, kanjiStates, books, chapters] = await Promise.all([
+  const [settings, scrollMap, partProgress, studyStep, wordStates, kanjiStates, books, chapters] = await Promise.all([
     loadSettings(),
     getScrollMap(),
     getPartProgressMap(),
+    getStudyStep(),
     txGetAll('wordState'),
     txGetAll('kanjiState'),
     txGetAll('books'),
@@ -238,6 +275,7 @@ export async function exportFullBackup() {
     settings,
     scrollMap,
     partProgress,
+    studyStep,
     wordStates,
     kanjiStates,
     books,
@@ -250,6 +288,7 @@ export async function importFullBackup(data) {
   if (data.settings) await saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
   if (data.scrollMap) await txPut('kv', data.scrollMap, 'scrollMap');
   if (data.partProgress) await txPut('kv', data.partProgress, 'partProgress');
+  if (typeof data.studyStep === 'number') await txPut('kv', data.studyStep, 'studyStep');
   for (const w of data.wordStates || []) await txPut('wordState', w);
   for (const k of data.kanjiStates || []) await txPut('kanjiState', k);
   for (const b of data.books || []) await txPut('books', b);

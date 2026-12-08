@@ -2,13 +2,14 @@ import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading } fro
 import { formatRuGloss } from './context-helper.js';
 
 const SCENE_DIVIDER_RE = /^[\s\u3000―—─\-=＝*＊・◆◇■□●○※]+$/;
-const INTERVAL_DAYS = [0, 1, 3, 7, 14, 30, 60];
+const STEP_INTERVALS = [1, 1, 3, 6, 12, 22, 40, 70];
+const DAY_INTERVALS = [0.25, 0.5, 1, 3, 7, 14, 30, 60];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const simIndexCache = new WeakMap();
+
 /**
- * Returns true if kanji is a practical learning target:
- * excludes basic N5/N4 by default, keeps N3/N2/N1, Joyo (grade 1-8), or top-2000 freq.
- * Archaic/hyougai/rare kanji return false so they don't bloat quizzes unless user starred them.
+ * Legacy helper preserved for backward compatibility: returns true for practical N3-N1 / Joyo kanji.
  */
 export function isPracticalKanji(ch, kanjiMap, { minExcludeJlpt = 4 } = {}) {
   const k = kanjiMap?.[ch];
@@ -18,6 +19,19 @@ export function isPracticalKanji(ch, kanjiMap, { minExcludeJlpt = 4 } = {}) {
   if (k.g && k.g >= 1 && k.g <= 8) return true;
   if (k.f && k.f > 0 && k.f <= 2000) return true;
   return false;
+}
+
+/**
+ * Returns true if a kanji should be included in reading chunking & quizzes.
+ * Default skipJlpt=0 includes ALL kanji regardless of JLPT level or frequency until user marks them 'known'/'ignore'.
+ * Optional skipJlpt=5 skips N5, skipJlpt=4 skips N5+N4.
+ */
+export function isTargetKanji(ch, kanjiMap, { skipJlpt = 0 } = {}) {
+  const k = kanjiMap?.[ch];
+  if (!k) return false;
+  if (!k.ru?.length && !k.en?.length) return false;
+  if (skipJlpt > 0 && k.j && k.j >= skipJlpt) return false;
+  return true;
 }
 
 function getParagraphPlainText(para) {
@@ -34,22 +48,21 @@ function scoreBreakBoundary(paragraphs, cutIdx) {
   const prevPara = paragraphs[cutIdx - 1];
   const nextPara = paragraphs[cutIdx];
   if (isSceneDividerPara(prevPara)) return 120;
-  if (isSceneDividerPara(nextPara)) return -20; // keep divider at the end of current part, not top of next
+  if (isSceneDividerPara(nextPara)) return -20;
 
   const prevTxt = getParagraphPlainText(prevPara).trim();
   const nextTxt = getParagraphPlainText(nextPara).trim();
   const prevIsDialogue = prevTxt.startsWith('「') || prevTxt.startsWith('『');
   const nextIsDialogue = nextTxt.startsWith('「') || nextTxt.startsWith('『');
 
-  if (prevIsDialogue && !nextIsDialogue) return 50; // dialogue ended, back to narration
-  if (!prevIsDialogue && !nextIsDialogue) return 35; // narration break
-  if (!prevIsDialogue && nextIsDialogue) return 20; // narration into new dialogue
-  return 0; // mid-dialogue exchange
+  if (prevIsDialogue && !nextIsDialogue) return 50;
+  if (!prevIsDialogue && !nextIsDialogue) return 35;
+  if (!prevIsDialogue && nextIsDialogue) return 20;
+  return 0;
 }
 
 /**
- * Deterministically partitions a chapter into bite-sized reading parts at natural boundaries.
- * Does NOT depend on mutable user mastery state so part boundaries stay stable while studying.
+ * Deterministic scene-based splitter (retained for compatibility with existing checks).
  */
 export function computeChapterParts(chapter, kanjiMap, options = {}) {
   const paragraphs = chapter?.paragraphs || [];
@@ -69,35 +82,25 @@ export function computeChapterParts(chapter, kanjiMap, options = {}) {
 
   while (partStart < total) {
     const partNewPractical = new Set();
-    const partAllPractical = new Set();
-    const partRare = new Set();
-
     let chosenCut = total;
+
     for (let i = partStart; i < total; i++) {
       const txt = getParagraphPlainText(paragraphs[i]);
       for (const kch of extractKanjiChars(txt)) {
-        if (isPracticalKanji(kch, kanjiMap, { minExcludeJlpt })) {
-          partAllPractical.add(kch);
-          if (!seenInChapter.has(kch)) partNewPractical.add(kch);
-        } else {
-          const info = kanjiMap?.[kch];
-          if (!info?.j || info.j < minExcludeJlpt) partRare.add(kch);
+        if (isPracticalKanji(kch, kanjiMap, { minExcludeJlpt }) && !seenInChapter.has(kch)) {
+          partNewPractical.add(kch);
         }
       }
-
       const len = i - partStart + 1;
       const remaining = total - (i + 1);
       if (remaining < minTailParas) continue;
 
-      const hitTarget = len >= minParas && partNewPractical.size >= targetNewKanji;
-      const hitMax = len >= maxParas;
-      if (hitTarget || hitMax) {
+      if ((len >= minParas && partNewPractical.size >= targetNewKanji) || len >= maxParas) {
         let bestCut = i + 1;
-        let bestScore = scoreBreakBoundary(paragraphs, bestCut) - 0;
+        let bestScore = scoreBreakBoundary(paragraphs, bestCut);
         const maxProbe = Math.min(total - minTailParas, i + 1 + lookahead);
         for (let probe = i + 1; probe <= maxProbe; probe++) {
-          const distPenalty = (probe - (i + 1)) * 1.5;
-          const sc = scoreBreakBoundary(paragraphs, probe) - distPenalty;
+          const sc = scoreBreakBoundary(paragraphs, probe) - (probe - (i + 1)) * 1.5;
           if (sc > bestScore) {
             bestScore = sc;
             bestCut = probe;
@@ -108,13 +111,10 @@ export function computeChapterParts(chapter, kanjiMap, options = {}) {
       }
     }
 
-    // Recompute exact sets cleanly up to chosenCut (since lookahead may have extended part by a few paragraphs)
     const finalNewPractical = [];
     const finalNewSet = new Set();
     const finalAllPractical = [];
     const finalAllSet = new Set();
-    const finalRareSet = new Set();
-
     for (let i = partStart; i < chosenCut; i++) {
       const txt = getParagraphPlainText(paragraphs[i]);
       for (const kch of extractKanjiChars(txt)) {
@@ -127,13 +127,9 @@ export function computeChapterParts(chapter, kanjiMap, options = {}) {
             finalNewSet.add(kch);
             finalNewPractical.push(kch);
           }
-        } else {
-          const info = kanjiMap?.[kch];
-          if (!info?.j || info.j < minExcludeJlpt) finalRareSet.add(kch);
         }
       }
     }
-
     for (const kch of finalNewPractical) seenInChapter.add(kch);
 
     parts.push({
@@ -143,9 +139,11 @@ export function computeChapterParts(chapter, kanjiMap, options = {}) {
       paraCount: chosenCut - partStart,
       newPracticalKanji: finalNewPractical,
       practicalKanji: finalAllPractical,
-      rareKanjiCount: finalRareSet.size
+      newKanji: finalNewPractical,
+      allUnknownKanji: finalAllPractical,
+      locked: false,
+      rareKanjiCount: 0
     });
-
     partStart = chosenCut;
   }
 
@@ -153,8 +151,173 @@ export function computeChapterParts(chapter, kanjiMap, options = {}) {
 }
 
 /**
- * Extracts how each kanji appeared inside a reading part [part.start, part.end)
- * so we know which words were just read and which readings appeared.
+ * Dynamic adaptive chapter splitter:
+ * - Preserves completed/locked parts `[start, end)` so finished boundaries never shift.
+ * - Dynamically chunks remaining paragraphs to hit `~targetNewKanji` unmastered kanji per part,
+ *   so ALL 100% of a part's unmastered kanji fit comfortably in its post-part quiz.
+ */
+export function computeAdaptiveChapterParts(chapter, kanjiMap, kanjiStates = new Map(), savedChapterProgress = null, options = {}) {
+  const paragraphs = chapter?.paragraphs || [];
+  const total = paragraphs.length;
+  if (!total) return [];
+
+  const targetNewKanji = options.targetNewKanji ?? 11;
+  const minParas = options.minParas ?? 3;
+  const maxParas = options.maxParas ?? 55;
+  const lookahead = options.lookahead ?? 2;
+  const skipJlpt = Number(options.skipJlpt ?? 0);
+
+  const isCountedUnknown = (ch) => {
+    if (!isTargetKanji(ch, kanjiMap, { skipJlpt })) return false;
+    const st = kanjiStates?.get?.(ch)?.status;
+    return st !== 'known' && st !== 'ignore';
+  };
+
+  const parts = [];
+  const seenInChapter = new Set();
+
+  // 1. Restore validated contiguous locked parts starting at 0
+  const rawLocked = Array.isArray(savedChapterProgress?.lockedParts) ? savedChapterProgress.lockedParts : [];
+  let cursor = 0;
+  for (const sp of rawLocked) {
+    if (!sp || typeof sp.start !== 'number' || typeof sp.end !== 'number') continue;
+    if (sp.start !== cursor || sp.end <= sp.start || sp.end > total) break;
+
+    const partNew = [];
+    const partNewSet = new Set();
+    const partUnknown = [];
+    const partUnknownSet = new Set();
+    for (let p = sp.start; p < sp.end; p++) {
+      for (const kch of extractKanjiChars(getParagraphPlainText(paragraphs[p]))) {
+        if (!isTargetKanji(kch, kanjiMap, { skipJlpt })) continue;
+        if (!seenInChapter.has(kch) && !partNewSet.has(kch)) {
+          partNewSet.add(kch);
+          partNew.push(kch);
+        }
+        if (isCountedUnknown(kch) && !partUnknownSet.has(kch)) {
+          partUnknownSet.add(kch);
+          partUnknown.push(kch);
+        }
+      }
+    }
+    for (const kch of partNew) seenInChapter.add(kch);
+
+    parts.push({
+      index: parts.length,
+      start: sp.start,
+      end: sp.end,
+      paraCount: sp.end - sp.start,
+      locked: true,
+      newKanji: partNew,
+      newPracticalKanji: partNew,
+      allUnknownKanji: partUnknown,
+      practicalKanji: partUnknown,
+      rareKanjiCount: 0
+    });
+    cursor = sp.end;
+  }
+
+  // 2. Dynamically partition remaining paragraphs [cursor .. total) based on live unmastered kanji
+  let partStart = cursor;
+  while (partStart < total) {
+    const partNew = new Set();
+    let chosenCut = total;
+
+    for (let i = partStart; i < total; i++) {
+      const txt = getParagraphPlainText(paragraphs[i]);
+      for (const kch of extractKanjiChars(txt)) {
+        if (isCountedUnknown(kch) && !seenInChapter.has(kch)) {
+          partNew.add(kch);
+        }
+      }
+
+      const len = i - partStart + 1;
+      const remaining = total - (i + 1);
+      if (remaining === 0) break;
+
+      const hitTarget = len >= minParas && partNew.size >= targetNewKanji;
+      const hitMax = len >= maxParas;
+      if (hitTarget || hitMax) {
+        // Gentle lookahead (max 2 paras) avoiding kanji-count explosion!
+        let bestCut = i + 1;
+        let bestScore = scoreBreakBoundary(paragraphs, bestCut);
+        const probeSeen = new Set([...seenInChapter, ...partNew]);
+        let extraCount = 0;
+
+        for (let probe = i + 2; probe <= Math.min(total, i + 1 + lookahead); probe++) {
+          const addedPara = paragraphs[probe - 1];
+          for (const kch of extractKanjiChars(getParagraphPlainText(addedPara))) {
+            if (isCountedUnknown(kch) && !probeSeen.has(kch)) {
+              probeSeen.add(kch);
+              extraCount++;
+            }
+          }
+          if (extraCount > 3 && !isSceneDividerPara(addedPara)) break;
+          const sc = scoreBreakBoundary(paragraphs, probe) - (probe - (i + 1)) * 6;
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestCut = probe;
+          }
+        }
+
+        // Merge tiny tail (1-2 paras with <=4 new kanji) cleanly into this part
+        if (total - bestCut > 0 && total - bestCut <= 2) {
+          const tailNew = new Set();
+          for (let tp = bestCut; tp < total; tp++) {
+            for (const kch of extractKanjiChars(getParagraphPlainText(paragraphs[tp]))) {
+              if (isCountedUnknown(kch) && !seenInChapter.has(kch) && !partNew.has(kch)) {
+                tailNew.add(kch);
+              }
+            }
+          }
+          if (tailNew.size <= 4) bestCut = total;
+        }
+
+        chosenCut = bestCut;
+        break;
+      }
+    }
+
+    const finalNew = [];
+    const finalNewSet = new Set();
+    const finalUnknown = [];
+    const finalUnknownSet = new Set();
+    for (let p = partStart; p < chosenCut; p++) {
+      for (const kch of extractKanjiChars(getParagraphPlainText(paragraphs[p]))) {
+        if (!isCountedUnknown(kch)) continue;
+        if (!finalUnknownSet.has(kch)) {
+          finalUnknownSet.add(kch);
+          finalUnknown.push(kch);
+        }
+        if (!seenInChapter.has(kch) && !finalNewSet.has(kch)) {
+          finalNewSet.add(kch);
+          finalNew.push(kch);
+        }
+      }
+    }
+    for (const kch of finalNew) seenInChapter.add(kch);
+    for (const kch of finalUnknown) seenInChapter.add(kch);
+
+    parts.push({
+      index: parts.length,
+      start: partStart,
+      end: chosenCut,
+      paraCount: chosenCut - partStart,
+      locked: false,
+      newKanji: finalNew,
+      newPracticalKanji: finalNew,
+      allUnknownKanji: finalUnknown,
+      practicalKanji: finalUnknown,
+      rareKanjiCount: 0
+    });
+    partStart = chosenCut;
+  }
+
+  return parts;
+}
+
+/**
+ * Extracts all word forms & kanji readings encountered inside `[part.start, part.end)`.
  */
 export function extractPartKanjiOccurrences(chapter, part, dict) {
   const occMap = new Map();
@@ -178,36 +341,64 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
       const readByChar = new Map();
       for (const a of aligned) {
         if (a.char && !readByChar.has(a.char)) {
-          readByChar.set(a.char, katakanaToHiragana(a.baseReading || a.matched || ''));
+          readByChar.set(a.char, {
+            reading: katakanaToHiragana(a.baseReading || a.matched || ''),
+            matched: katakanaToHiragana(a.matched || ''),
+            type: a.type || '',
+            valid: a.baseReading !== null && a.type !== 'составное'
+          });
         }
       }
 
       const isDaily = entry ? (entry.reg === 'daily' || entry.reg === 'colloquial' || entry.reg === 'business') : false;
-      const chars = extractKanjiChars(wordForm);
-      for (const ch of chars) {
+      const wordMeaning = entry?.ru?.[0] ? formatRuGloss(entry.ru[0]).split(/[;]/)[0].trim().slice(0, 72) : '';
+
+      for (const ch of extractKanjiChars(wordForm)) {
         let rec = occMap.get(ch);
         if (!rec) {
           rec = {
             ch,
             count: 0,
             seenWords: new Set(),
+            seenEntries: [],
             sampleWord: '',
             sampleReading: '',
             sampleDictId: '',
             activeKanjiReading: '',
+            activeReadingType: '',
             isDaily: false
           };
           occMap.set(ch, rec);
         }
         rec.count++;
-        rec.seenWords.add(wordForm);
-        rec.seenWords.add(tok.s);
         if (isDaily) rec.isDaily = true;
+
+        const rInfo = readByChar.get(ch);
+        if (!rec.seenWords.has(wordForm)) {
+          rec.seenWords.add(wordForm);
+          if (rInfo?.valid && wordForm.length >= 2 && !wordForm.includes('々')) {
+            rec.seenEntries.push({
+              id: entry?.id || '',
+              surface: wordForm,
+              wordReading: wordRead,
+              meaningRu: wordMeaning,
+              targetReading: rInfo.matched,
+              baseReading: rInfo.reading,
+              readingType: rInfo.type,
+              tier: 1,
+              fromNovel: true,
+              score: (entry?.c ? 30 : 10) + (wordForm.length === 2 ? 15 : 5)
+            });
+          }
+        }
+        rec.seenWords.add(tok.s);
+
         if (!rec.sampleWord || (!rec.sampleDictId && entry)) {
           rec.sampleWord = wordForm;
           rec.sampleReading = wordRead;
           rec.sampleDictId = entry?.id || '';
-          rec.activeKanjiReading = readByChar.get(ch) || '';
+          rec.activeKanjiReading = rInfo?.reading || '';
+          rec.activeReadingType = rInfo?.type || '';
         }
       }
     }
@@ -240,6 +431,14 @@ function getAllValidHiraganaReadings(kInfo) {
     }
   }
   return set;
+}
+
+function getPrimaryKanjiReading(kInfo) {
+  const firstOn = kInfo?.on?.[0];
+  const firstKun = kInfo?.kun?.[0];
+  const pick = firstOn || firstKun;
+  const raw = typeof pick === 'string' ? pick : pick?.r;
+  return katakanaToHiragana(String(raw || '').replace(/^-|-$/g, '').split('.')[0]);
 }
 
 function extractStemTokens(str) {
@@ -283,183 +482,600 @@ function deterministicShuffle(arr, seedStr = '') {
   return copy;
 }
 
-function pickMeaningDistractors(targetCh, correctMeaning, kanjiMap, seed) {
-  const targetK = kanjiMap?.[targetCh];
-  const targetJlpt = targetK?.j || 0;
-  const poolSame = [];
-  const poolOther = [];
+/**
+ * Builds an IDF-weighted radical index over `kanjiMap` for fast visual-similarity queries.
+ */
+export function buildVisualSimilarityIndex(kanjiMap) {
+  if (!kanjiMap || typeof kanjiMap !== 'object') return null;
+  if (simIndexCache.has(kanjiMap)) return simIndexCache.get(kanjiMap);
 
-  for (const [ch, k] of Object.entries(kanjiMap || {})) {
-    if (ch === targetCh || !k?.ru?.length) continue;
-    if (!isPracticalKanji(ch, kanjiMap, { minExcludeJlpt: 5 })) continue;
-    const m = conciseKanjiMeaning(k);
-    if (!m || meaningsOverlap(m, correctMeaning)) continue;
-    if (targetJlpt && k.j === targetJlpt) poolSame.push(m);
-    else poolOther.push(m);
+  const entries = [];
+  const radDf = new Map();
+  for (const [ch, k] of Object.entries(kanjiMap)) {
+    if (!k?.rad?.length || !k?.ru?.length) continue;
+    const radSet = [...new Set(k.rad)];
+    entries.push({ ch, k, radSet });
+    for (const r of radSet) radDf.set(r, (radDf.get(r) || 0) + 1);
   }
 
-  const ordered = [
-    ...deterministicShuffle(poolSame, `${seed}:${targetCh}:same`),
-    ...deterministicShuffle(poolOther, `${seed}:${targetCh}:oth`)
-  ];
-  const chosen = [];
-  for (const m of ordered) {
-    if (chosen.some((x) => meaningsOverlap(x, m))) continue;
-    chosen.push(m);
-    if (chosen.length >= 3) break;
+  const N = Math.max(1, entries.length);
+  const idfMap = new Map();
+  for (const [r, df] of radDf.entries()) {
+    idfMap.set(r, Math.log(1 + N / (1 + df)));
   }
-  const fallbacks = ['движение', 'решение', 'граница', 'сила', 'время', 'защита'];
-  for (const fb of fallbacks) {
-    if (chosen.length >= 3) break;
-    if (!meaningsOverlap(fb, correctMeaning) && !chosen.some((x) => meaningsOverlap(x, fb))) {
-      chosen.push(fb);
+
+  const norms = new Map();
+  const byRad = new Map();
+  const byCh = new Map();
+  for (const item of entries) {
+    let normSq = 0;
+    for (const r of item.radSet) {
+      const w = idfMap.get(r) || 1;
+      normSq += w * w;
+      let bucket = byRad.get(r);
+      if (!bucket) {
+        bucket = [];
+        byRad.set(r, bucket);
+      }
+      bucket.push(item);
     }
-  }
-  return deterministicShuffle([correctMeaning, ...chosen.slice(0, 3)], `${seed}:${targetCh}:opt`);
-}
-
-function pickReadingDistractors(targetCh, correctReading, kanjiMap, seed) {
-  const kInfo = kanjiMap?.[targetCh];
-  const forbidden = getAllValidHiraganaReadings(kInfo);
-  forbidden.add(correctReading);
-
-  const sameLen = [];
-  const nearLen = [];
-  const seen = new Set();
-
-  for (const [ch, k] of Object.entries(kanjiMap || {})) {
-    if (ch === targetCh || !k) continue;
-    if (!isPracticalKanji(ch, kanjiMap, { minExcludeJlpt: 5 })) continue;
-    const candidates = [...(k.on || []), ...(k.kun || [])];
-    for (const item of candidates) {
-      const tier = typeof item === 'string' ? 2 : (item.t || 2);
-      if (tier > 2) continue;
-      const rawR = typeof item === 'string' ? item : item.r;
-      const h = katakanaToHiragana(String(rawR || '').replace(/^-|-$/g, '').split('.')[0]);
-      if (!h || !/^[ぁ-ゖ]+$/.test(h) || forbidden.has(h) || seen.has(h)) continue;
-      seen.add(h);
-      const diff = Math.abs(h.length - correctReading.length);
-      if (diff === 0) sameLen.push(h);
-      else if (diff === 1 && h.length >= 1 && h.length <= 4) nearLen.push(h);
-      if (sameLen.length >= 120) break;
-    }
-    if (sameLen.length >= 120) break;
+    norms.set(item.ch, Math.sqrt(normSq) || 1);
+    byCh.set(item.ch, item);
   }
 
-  const ordered = [
-    ...deterministicShuffle(sameLen, `${seed}:${targetCh}:rl0`),
-    ...deterministicShuffle(nearLen, `${seed}:${targetCh}:rl1`)
-  ];
-  const chosen = [];
-  for (const r of ordered) {
-    if (!chosen.includes(r)) chosen.push(r);
-    if (chosen.length >= 3) break;
-  }
-  const moras = ['かい', 'せい', 'こう', 'たい', 'しん', 'けん', 'ほう', 'りょう'];
-  for (const fb of moras) {
-    if (chosen.length >= 3) break;
-    if (!forbidden.has(fb) && !chosen.includes(fb)) chosen.push(fb);
-  }
-  return deterministicShuffle([correctReading, ...chosen.slice(0, 3)], `${seed}:${targetCh}:ropt`);
+  const idxObj = { idfMap, norms, byRad, byCh, entries };
+  simIndexCache.set(kanjiMap, idxObj);
+  return idxObj;
 }
 
 /**
- * Finds a DIFFERENT common/JLPT compound word containing `ch` (not seen in current part!)
- * to break story context-guessing and test genuine kanji transfer recognition.
+ * Returns up to `limit` visually similar kanji ranked by IDF-weighted radical cosine + stroke proximity.
  */
-export function findTransferWordForKanji(ch, dict, seenWords = new Set(), preferredReading = '') {
+export function getVisuallySimilarKanji(targetCh, kanjiMap, limit = 45) {
+  const idx = buildVisualSimilarityIndex(kanjiMap);
+  if (!idx) return [];
+  const target = idx.byCh.get(targetCh);
+  if (!target) return [];
+
+  const targetNorm = idx.norms.get(targetCh) || 1;
+  const dots = new Map();
+  const candInfo = new Map();
+
+  for (const r of target.radSet) {
+    const w = idx.idfMap.get(r) || 1;
+    const wSq = w * w;
+    for (const cand of idx.byRad.get(r) || []) {
+      if (cand.ch === targetCh) continue;
+      // Prefer Joyo / JLPT candidates as meaningful distractors
+      if (!cand.k.j && (!cand.k.g || cand.k.g > 8)) continue;
+      dots.set(cand.ch, (dots.get(cand.ch) || 0) + wSq);
+      candInfo.set(cand.ch, cand.k);
+    }
+  }
+
+  const tStrokes = target.k.s || 0;
+  const scored = [];
+  for (const [candCh, dot] of dots.entries()) {
+    const ck = candInfo.get(candCh);
+    const cos = dot / (targetNorm * (idx.norms.get(candCh) || 1));
+    const sDiff = tStrokes && ck.s ? Math.abs(tStrokes - ck.s) : 99;
+    const strokeBoost = sDiff <= 2 ? 0.14 : (sDiff <= 4 ? 0.06 : 0);
+    scored.push({
+      ch: candCh,
+      simScore: Math.min(1.14, cos + strokeBoost),
+      k: ck
+    });
+  }
+
+  scored.sort((a, b) => b.simScore - a.simScore);
+  return scored.slice(0, limit);
+}
+
+const RENDAKU_UNVOICE = {
+  'が': 'か', 'ぎ': 'き', 'ぐ': 'く', 'げ': 'け', 'ご': 'こ',
+  'ざ': 'さ', 'じ': 'し', 'ず': 'す', 'ぜ': 'せ', 'ぞ': 'そ',
+  'だ': 'た', 'ぢ': 'ち', 'づ': 'つ', 'で': 'て', 'ど': 'と',
+  'ば': 'は', 'び': 'ひ', 'ぶ': 'ふ', 'べ': 'へ', 'ぼ': 'ほ',
+  'ぱ': 'は', 'ぴ': 'ひ', 'ぷ': 'ふ', 'ぺ': 'へ', 'ぽ': 'ほ'
+};
+
+function addForbiddenVariants(set, r) {
+  if (!r) return;
+  set.add(r);
+  if (RENDAKU_UNVOICE[r[0]]) set.add(RENDAKU_UNVOICE[r[0]] + r.slice(1));
+  if (r.endsWith('っ') && r.length >= 2) {
+    const stem = r.slice(0, -1);
+    for (const suf of ['く', 'き', 'つ', 'ち']) set.add(stem + suf);
+  }
+}
+
+/**
+ * Picks hard, non-obvious reading distractors from visually similar kanji & familiar chapter/SRS kanji.
+ */
+function pickConfusableReadingDistractors({
+  targetCh,
+  correctReading,
+  readingType = '',
+  kanjiMap,
+  familiarKanjiSet = new Set(),
+  seed = ''
+}) {
+  const targetK = kanjiMap?.[targetCh];
+  const targetMean = conciseKanjiMeaning(targetK);
+  const forbidden = getAllValidHiraganaReadings(targetK);
+  for (const r of [...forbidden, correctReading]) addForbiddenVariants(forbidden, r);
+
+  const visSimilar = getVisuallySimilarKanji(targetCh, kanjiMap, 45);
+  const candMap = new Map();
+  for (const v of visSimilar) candMap.set(v.ch, v.simScore);
+  for (const fch of familiarKanjiSet) {
+    if (fch !== targetCh && kanjiMap?.[fch]?.ru?.length && !candMap.has(fch)) {
+      candMap.set(fch, 0);
+    }
+  }
+
+  const scoredReads = new Map(); // reading -> best option object
+  const normType = readingType === 'кунъёми' ? 'kun' : (readingType === 'онъёми' ? 'on' : '');
+
+  for (const [candCh, simScore] of candMap.entries()) {
+    const ck = kanjiMap[candCh];
+    if (!ck) continue;
+    const cMean = conciseKanjiMeaning(ck);
+    if (cMean && targetMean && meaningsOverlap(cMean, targetMean)) continue;
+
+    const isFam = familiarKanjiSet.has(candCh);
+    const lists = [
+      { list: ck.on || [], type: 'on' },
+      { list: ck.kun || [], type: 'kun' }
+    ];
+
+    for (const grp of lists) {
+      for (const item of grp.list) {
+        const tier = typeof item === 'string' ? 2 : (item.t || 2);
+        if (tier > 2) continue;
+        const rawR = typeof item === 'string' ? item : item.r;
+        const h = katakanaToHiragana(String(rawR || '').replace(/^-|-$/g, '').split('.')[0]);
+        if (!h || !/^[ぁ-ゖ]+$/.test(h) || forbidden.has(h)) continue;
+        if (h.length > 4) continue;
+
+        const lenDiff = Math.abs(h.length - correctReading.length);
+        let sc = simScore * 95 + (isFam ? 36 : 0) + (tier === 1 ? 12 : 0);
+        if (normType) sc += (grp.type === normType ? 48 : -15);
+        if (lenDiff === 0) sc += 28;
+        else if (lenDiff === 1) sc += 10;
+        else sc -= 25;
+
+        const prev = scoredReads.get(h);
+        if (!prev || sc > prev.score) {
+          scoredReads.set(h, {
+            text: h,
+            ch: candCh,
+            meaning: cMean,
+            reading: h,
+            simScore,
+            score: sc
+          });
+        }
+      }
+    }
+  }
+
+  const ranked = [...scoredReads.values()].sort((a, b) => b.score - a.score);
+  // Take top 8 best candidates and pick 3 with deterministic variety while avoiding duplicate source kanji
+  const chosen = [];
+  const usedChars = new Set();
+  const topPool = [
+    ...ranked.slice(0, 2),
+    ...deterministicShuffle(ranked.slice(2, 10), `${seed}:${targetCh}:rpool`),
+    ...ranked.slice(10)
+  ];
+  for (const item of topPool) {
+    if (chosen.some((x) => x.text === item.text)) continue;
+    if (usedChars.has(item.ch) && chosen.length < 3 && topPool.filter((x) => !usedChars.has(x.ch)).length >= 3 - chosen.length) {
+      continue;
+    }
+    chosen.push(item);
+    usedChars.add(item.ch);
+    if (chosen.length >= 3) break;
+  }
+
+  const moras = ['かい', 'せい', 'こう', 'たい', 'しん', 'けん', 'ほう', 'りょう'];
+  for (const fb of moras) {
+    if (chosen.length >= 3) break;
+    if (!forbidden.has(fb) && !chosen.some((x) => x.text === fb)) {
+      chosen.push({ text: fb, ch: '', meaning: '', reading: fb, simScore: 0, score: 0 });
+    }
+  }
+
+  const confusableNotes = [];
+  for (const item of chosen) {
+    if (item.ch && item.meaning) {
+      confusableNotes.push({ ch: item.ch, reading: item.reading, meaning: item.meaning });
+    }
+  }
+  if (!confusableNotes.length) {
+    for (const v of visSimilar.slice(0, 2)) {
+      const m = conciseKanjiMeaning(v.k);
+      const r = getPrimaryKanjiReading(v.k);
+      if (m && r) confusableNotes.push({ ch: v.ch, reading: r, meaning: m });
+    }
+  }
+
+  const options = deterministicShuffle([correctReading, ...chosen.slice(0, 3).map((x) => x.text)], `${seed}:${targetCh}:ropt`);
+  return { options, confusableNotes: confusableNotes.slice(0, 3) };
+}
+
+/**
+ * Picks visually similar & familiar kanji meanings that differ from the target kanji in both reading and meaning.
+ */
+function pickConfusableMeaningDistractors({
+  targetCh,
+  correctMeaning,
+  kanjiMap,
+  familiarKanjiSet = new Set(),
+  seed = ''
+}) {
+  const targetK = kanjiMap?.[targetCh];
+  const targetReads = getAllValidHiraganaReadings(targetK);
+  const visSimilar = getVisuallySimilarKanji(targetCh, kanjiMap, 45);
+
+  const candMap = new Map();
+  for (const v of visSimilar) candMap.set(v.ch, v.simScore);
+  for (const fch of familiarKanjiSet) {
+    if (fch !== targetCh && kanjiMap?.[fch]?.ru?.length && !candMap.has(fch)) {
+      candMap.set(fch, 0);
+    }
+  }
+
+  const scored = [];
+  for (const [candCh, simScore] of candMap.entries()) {
+    const ck = kanjiMap[candCh];
+    if (!ck) continue;
+    const m = conciseKanjiMeaning(ck);
+    if (!m || meaningsOverlap(m, correctMeaning)) continue;
+    const r = getPrimaryKanjiReading(ck);
+    const sameReadingPenalty = r && targetReads.has(r) ? -45 : 0;
+    const jlptBoost = targetK?.j && ck.j === targetK.j ? 12 : 0;
+    const famBoost = familiarKanjiSet.has(candCh) ? 35 : 0;
+    scored.push({
+      text: m,
+      ch: candCh,
+      reading: r,
+      meaning: m,
+      simScore,
+      score: simScore * 95 + famBoost + jlptBoost + sameReadingPenalty
+    });
+  }
+
+  // Ensure enough pool even if kanji has sparse radicals
+  if (scored.length < 6) {
+    for (const [ch, ck] of Object.entries(kanjiMap || {})) {
+      if (ch === targetCh || candMap.has(ch) || !ck?.ru?.length) continue;
+      if (!isPracticalKanji(ch, kanjiMap, { minExcludeJlpt: 5 })) continue;
+      const m = conciseKanjiMeaning(ck);
+      if (!m || meaningsOverlap(m, correctMeaning)) continue;
+      scored.push({ text: m, ch, reading: getPrimaryKanjiReading(ck), meaning: m, simScore: 0, score: 5 });
+      if (scored.length >= 24) break;
+    }
+  }
+
+  scored.sort((a, b) => b.score - a.score);
+  const pool = [
+    ...scored.slice(0, 2),
+    ...deterministicShuffle(scored.slice(2, 10), `${seed}:${targetCh}:mpool`),
+    ...scored.slice(10)
+  ];
+
+  const chosen = [];
+  for (const item of pool) {
+    if (chosen.some((x) => meaningsOverlap(x.text, item.text))) continue;
+    chosen.push(item);
+    if (chosen.length >= 3) break;
+  }
+
+  const fallbacks = ['движение', 'решение', 'граница', 'сила', 'время', 'защита'];
+  for (const fb of fallbacks) {
+    if (chosen.length >= 3) break;
+    if (!meaningsOverlap(fb, correctMeaning) && !chosen.some((x) => meaningsOverlap(x.text, fb))) {
+      chosen.push({ text: fb, ch: '', reading: '', meaning: fb });
+    }
+  }
+
+  const confusableNotes = [];
+  for (const v of visSimilar) {
+    const vm = conciseKanjiMeaning(v.k);
+    const vr = getPrimaryKanjiReading(v.k);
+    if (vm && vr && !meaningsOverlap(vm, correctMeaning)) {
+      confusableNotes.push({ ch: v.ch, reading: vr, meaning: vm });
+      if (confusableNotes.length >= 3) break;
+    }
+  }
+
+  const options = deterministicShuffle([correctMeaning, ...chosen.slice(0, 3).map((x) => x.text)], `${seed}:${targetCh}:mopt`);
+  return { options, confusableNotes };
+}
+
+/**
+ * Collects distinct alignable word forms (both from the novel AND unseen outside-novel compounds)
+ * for multi-form kanji testing.
+ */
+export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
   const kanjiMap = dict?.kanjiMap || {};
   if (!dict?.kanjiToEntries?.size && dict?.entries?.length && typeof dict.buildKanjiIndex === 'function') {
     dict.buildKanjiIndex();
   }
-  const pool = dict?.kanjiToEntries?.get?.(ch) || [];
-  const normPref = katakanaToHiragana(preferredReading || '').replace(/^-|-$/g, '').split('.')[0];
-  const candidates = [];
+
+  const novelForms = [];
+  const seenSurf = new Set();
+  const seenNovelWords = new Set();
+
+  // 1a. Words directly read in the current part
+  for (const nf of occ?.seenEntries || []) {
+    if (seenSurf.has(nf.surface)) continue;
+    seenSurf.add(nf.surface);
+    seenNovelWords.add(nf.surface);
+    novelForms.push({ ...nf });
+  }
+
+  // 1b. Words seen in earlier chapters of the novel
+  const histArr = dict?.novelHistory?.kanji?.[ch] || [];
+  for (const h of histArr) {
+    const [hChIdx, , wordBase, readStr, dictId] = h;
+    if (typeof currentChIdx === 'number' && hChIdx >= currentChIdx) continue;
+    if (!wordBase || wordBase.length < 2 || wordBase.includes('々')) continue;
+    seenNovelWords.add(wordBase);
+    if (seenSurf.has(wordBase)) continue;
+    const e = dictId ? dict.getEntry?.(dictId) : null;
+    const r = readStr || e?.r || '';
+    if (!r) continue;
+    const al = alignWordReading(wordBase, r, kanjiMap);
+    if (al.length !== extractKanjiChars(wordBase).length) continue;
+    const hit = al.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
+    const mh = hit ? katakanaToHiragana(hit.matched) : '';
+    if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
+
+    seenSurf.add(wordBase);
+    novelForms.push({
+      id: e?.id || '',
+      surface: wordBase,
+      wordReading: r,
+      meaningRu: e?.ru?.[0] ? formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 72) : '',
+      targetReading: mh,
+      baseReading: katakanaToHiragana(hit.baseReading || mh),
+      readingType: hit.type || '',
+      tier: hit.tier || 2,
+      fromNovel: true,
+      score: 28 + (wordBase.length === 2 ? 12 : 4)
+    });
+  }
+
+  // 2. Outside-novel dictionary compounds
+  const outsideForms = [];
+  const pool = [...(dict?.kanjiToEntries?.get?.(ch) || [])];
+  // Expand scan to all entries if kanjiToEntries has sparse compounds for this kanji
+  if (pool.length < 6 && dict?.entries?.length) {
+    for (const e of dict.entries) {
+      if (!e?.ru?.length || e.reg === 'archaic') continue;
+      if ((e.k?.[0] || '').includes(ch)) pool.push(e);
+    }
+  }
 
   for (const e of pool) {
-    if (!e?.ru?.length || e.reg === 'archaic' || (!e.c && !e.j)) continue;
+    if (!e?.ru?.length || e.reg === 'archaic') continue;
     const surf = e.k?.[0];
-    if (!surf || seenWords.has(surf)) continue;
+    if (!surf || seenSurf.has(surf) || seenNovelWords.has(surf)) continue;
     const chars = [...surf];
-    if (chars.length < 2 || chars.length > 4) continue;
-    if (surf.includes('々')) continue;
+    if (chars.length < 2 || chars.length > 4 || surf.includes('々')) continue;
 
-    const aligned = alignWordReading(surf, e.r, kanjiMap);
-    const kChars = extractKanjiChars(surf);
-    if (aligned.length !== kChars.length) continue;
+    const al = alignWordReading(surf, e.r, kanjiMap);
+    if (al.length !== extractKanjiChars(surf).length) continue;
+    const hit = al.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
+    const mh = hit ? katakanaToHiragana(hit.matched) : '';
+    if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
 
-    const hit = aligned.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
-    if (!hit) continue;
-
-    const matchedHira = katakanaToHiragana(hit.matched);
-    if (!matchedHira || !/^[ぁ-ゖ]+$/.test(matchedHira)) continue;
-
-    const sameRead = Boolean(normPref && (matchedHira === normPref || katakanaToHiragana(hit.baseReading || '') === normPref));
+    seenSurf.add(surf);
     const sc =
-      (sameRead ? 80 : 0) +
       (hit.tier === 1 ? 30 : (hit.tier === 2 ? 12 : 0)) +
       (e.c ? 25 : 0) +
       (e.j ? e.j * 4 : 0) +
       (chars.length === 2 ? 16 : 6) -
       (e.reg === 'literary' ? 12 : 0);
 
-    candidates.push({
+    outsideForms.push({
       id: e.id,
       surface: surf,
       wordReading: e.r,
       meaningRu: formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 72),
-      targetReading: matchedHira,
+      targetReading: mh,
+      baseReading: katakanaToHiragana(hit.baseReading || mh),
       readingType: hit.type || '',
-      sameRead,
+      tier: hit.tier || 2,
+      fromNovel: false,
       score: sc
     });
   }
 
-  candidates.sort((a, b) => b.score - a.score);
-  return candidates[0] || null;
+  novelForms.sort((a, b) => b.score - a.score);
+  outsideForms.sort((a, b) => b.score - a.score);
+  return { novelForms, outsideForms };
 }
 
-function buildKanjiQuestions({ ch, occ, dict, seed, twoStage = true }) {
-  const kInfo = dict?.kanjiMap?.[ch];
+export function findTransferWordForKanji(ch, dict, seenWords = new Set(), preferredReading = '') {
+  const { outsideForms } = collectKanjiWordForms(ch, { seenWords }, dict, 0);
+  if (!outsideForms.length) return null;
+  const normPref = katakanaToHiragana(preferredReading || '').replace(/^-|-$/g, '').split('.')[0];
+  if (normPref) {
+    const exact = outsideForms.find((f) => f.targetReading === normPref || f.baseReading === normPref);
+    if (exact) return exact;
+  }
+  return outsideForms[0];
+}
+
+function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirst = true } = {}) {
+  const { novelForms, outsideForms } = collectKanjiWordForms(ch, occ, dict, currentChIdx);
+  const allForms = [...novelForms, ...outsideForms];
+  if (!allForms.length) return [];
+
+  let formA = null;
+  if (preferNovelFirst && novelForms.length) formA = novelForms[0];
+  else if (outsideForms.length) formA = outsideForms[0];
+  else formA = novelForms[0];
+
+  const remaining = allForms.filter((f) => f.surface !== formA.surface);
+  if (!remaining.length) return [formA];
+
+  // Pick Form B maximizing: (1) different reading, (2) opposite source (outside vs novel), (3) different partner kanji
+  const partnersA = new Set(extractKanjiChars(formA.surface).filter((x) => x !== ch));
+  let formB = null;
+  let bestBScore = -999;
+
+  for (const cand of remaining) {
+    const diffRead = cand.targetReading !== formA.targetReading && cand.baseReading !== formA.baseReading;
+    const diffSource = cand.fromNovel !== formA.fromNovel;
+    const partnersB = extractKanjiChars(cand.surface).filter((x) => x !== ch);
+    const sharesAllPartners = partnersA.size > 0 && partnersB.every((x) => partnersA.has(x));
+
+    const sc =
+      (diffRead ? 110 : 0) +
+      (diffSource ? 90 : 0) +
+      (!sharesAllPartners ? 45 : 0) +
+      cand.score;
+    if (sc > bestBScore) {
+      bestBScore = sc;
+      formB = cand;
+    }
+  }
+
+  return formB ? [formA, formB] : [formA];
+}
+
+function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, seed, sourceTag, reviewLabel = '', stage = 1, sameAsA = null }) {
+  const kInfo = kanjiMap[ch];
+  const meaning = conciseKanjiMeaning(kInfo);
+  const { options, confusableNotes } = pickConfusableReadingDistractors({
+    targetCh: ch,
+    correctReading: form.targetReading,
+    readingType: form.readingType,
+    kanjiMap,
+    familiarKanjiSet,
+    seed: `${seed}:${form.surface}`
+  });
+
+  let formBadge = form.fromNovel ? 'Слово из ранобэ (без контекста)' : 'Новое сочетание (вне ранобэ)';
+  if (sameAsA) {
+    if (form.targetReading !== sameAsA.targetReading) {
+      formBadge = form.fromNovel ? 'Слово из ранобэ · другое чтение' : 'Новое сочетание · другое чтение';
+    } else if (!form.fromNovel && sameAsA.fromNovel) {
+      formBadge = 'Новое сочетание (вне ранобэ)';
+    } else {
+      formBadge = form.fromNovel ? 'Другое слово из ранобэ' : 'Другое слово вне ранобэ';
+    }
+  }
+  if (reviewLabel) {
+    formBadge = `${reviewLabel} · ${form.fromNovel ? 'слово из ранобэ' : 'вне ранобэ'}`;
+  }
+
+  return {
+    id: `${ch}:wr:${form.surface}`,
+    ch,
+    stage,
+    type: 'transfer_reading',
+    fromNovel: !!form.fromNovel,
+    source: sourceTag,
+    formBadge,
+    promptLabel: form.fromNovel
+      ? 'Узнайте чтение без опоры на предложение'
+      : 'Прочитайте кандзи в ДРУГОМ слове (вне текста)',
+    transferWord: form.surface,
+    wordReading: form.wordReading,
+    wordMeaning: form.meaningRu,
+    correct: form.targetReading,
+    options,
+    confusableNotes,
+    kanjiMeaning: meaning,
+    sampleWord: occ?.sampleWord || '',
+    sampleReading: occ?.sampleReading || ''
+  };
+}
+
+function makeMeaningQuestion({ ch, occ, kanjiMap, familiarKanjiSet, referenceForm, seed, sourceTag, reviewLabel = '', stage = 2 }) {
+  const kInfo = kanjiMap[ch];
+  const meaning = conciseKanjiMeaning(kInfo);
+  const { options, confusableNotes } = pickConfusableMeaningDistractors({
+    targetCh: ch,
+    correctMeaning: meaning,
+    kanjiMap,
+    familiarKanjiSet,
+    seed
+  });
+
+  return {
+    id: `${ch}:mn`,
+    ch,
+    stage,
+    type: 'meaning',
+    source: sourceTag,
+    formBadge: reviewLabel ? `${reviewLabel} · значение` : 'Изолированный кандзи',
+    promptLabel: 'Вспомните значение кандзи без контекста',
+    correct: meaning,
+    options,
+    confusableNotes,
+    kanjiMeaning: meaning,
+    sampleWord: occ?.sampleWord || '',
+    sampleReading: occ?.sampleReading || '',
+    transferWord: referenceForm?.surface || '',
+    transferReading: referenceForm?.wordReading || '',
+    transferMeaning: referenceForm?.meaningRu || ''
+  };
+}
+
+function buildKanjiCardBundle({ ch, occ, dict, currentChIdx, familiarKanjiSet, seed, sourceTag, reviewLabel = '', fullForms = true }) {
+  const kanjiMap = dict?.kanjiMap || {};
+  const kInfo = kanjiMap[ch];
   if (!kInfo) return [];
   const meaning = conciseKanjiMeaning(kInfo);
-  const questions = [];
+  const cards = [];
 
-  // Stage 1: Transfer-Word Reading (no furigana, unseen compound!) or Isolated Reading fallback
-  const seenWords = occ?.seenWords || new Set();
-  const transfer = findTransferWordForKanji(ch, dict, seenWords, occ?.activeKanjiReading || '');
+  const forms = selectMultiWordForms(ch, occ, dict, currentChIdx, {
+    preferNovelFirst: sourceTag === 'part'
+  });
 
-  if (transfer) {
-    questions.push({
-      id: `${ch}:tr`,
+  if (forms[0]) {
+    cards.push(makeWordReadingQuestion({
       ch,
-      stage: 1,
-      type: 'transfer_reading',
-      promptLabel: 'Прочитайте кандзи в ДРУГОМ слове (без опоры на сюжет)',
-      transferWord: transfer.surface,
-      wordReading: transfer.wordReading,
-      wordMeaning: transfer.meaningRu,
-      correct: transfer.targetReading,
-      options: pickReadingDistractors(ch, transfer.targetReading, dict.kanjiMap, `${seed}:tr`),
-      kanjiMeaning: meaning,
-      sampleWord: occ?.sampleWord || '',
-      sampleReading: occ?.sampleReading || ''
-    });
+      form: forms[0],
+      occ,
+      kanjiMap,
+      familiarKanjiSet,
+      seed: `${seed}:f1`,
+      sourceTag,
+      reviewLabel,
+      stage: 1
+    }));
   } else {
-    const fallbackRaw = occ?.activeKanjiReading
-      || kInfo.on?.[0]?.r
-      || kInfo.kun?.[0]?.r
-      || '';
+    const fallbackRaw = occ?.activeKanjiReading || kInfo.on?.[0]?.r || kInfo.kun?.[0]?.r || '';
     const cleanFallback = katakanaToHiragana(String(fallbackRaw).replace(/^-|-$/g, '').split('.')[0]);
     if (cleanFallback && /^[ぁ-ゖ]+$/.test(cleanFallback)) {
-      questions.push({
+      const { options, confusableNotes } = pickConfusableReadingDistractors({
+        targetCh: ch,
+        correctReading: cleanFallback,
+        readingType: occ?.activeReadingType || '',
+        kanjiMap,
+        familiarKanjiSet,
+        seed: `${seed}:ir`
+      });
+      cards.push({
         id: `${ch}:ir`,
         ch,
         stage: 1,
         type: 'isolated_reading',
-        promptLabel: 'Выберите основное чтение этого кандзи (вне текста)',
+        fromNovel: false,
+        source: sourceTag,
+        formBadge: reviewLabel ? `${reviewLabel} · чтение` : 'Чтение кандзи',
+        promptLabel: 'Выберите чтение этого кандзи (вне текста)',
         correct: cleanFallback,
-        options: pickReadingDistractors(ch, cleanFallback, dict.kanjiMap, `${seed}:ir`),
+        options,
+        confusableNotes,
         kanjiMeaning: meaning,
         sampleWord: occ?.sampleWord || '',
         sampleReading: occ?.sampleReading || ''
@@ -467,186 +1083,295 @@ function buildKanjiQuestions({ ch, occ, dict, seed, twoStage = true }) {
     }
   }
 
-  // Stage 2: Isolated Bare-Kanji Meaning (when twoStage and Russian meaning exists)
-  if ((twoStage || !questions.length) && meaning) {
-    questions.push({
-      id: `${ch}:mn`,
+  if (meaning && (fullForms || !cards.length)) {
+    cards.push(makeMeaningQuestion({
       ch,
-      stage: twoStage ? 2 : 1,
-      type: 'meaning',
-      promptLabel: 'Вспомните значение изолированного кандзи',
-      correct: meaning,
-      options: pickMeaningDistractors(ch, meaning, dict.kanjiMap, `${seed}:mn`),
-      kanjiMeaning: meaning,
-      sampleWord: occ?.sampleWord || '',
-      sampleReading: occ?.sampleReading || '',
-      transferWord: transfer?.surface || '',
-      transferReading: transfer?.wordReading || '',
-      transferMeaning: transfer?.meaningRu || ''
-    });
+      occ,
+      kanjiMap,
+      familiarKanjiSet,
+      referenceForm: forms[0] || null,
+      seed: `${seed}:mn`,
+      sourceTag,
+      reviewLabel,
+      stage: cards.length ? 2 : 1
+    }));
   }
 
-  return questions;
+  if (fullForms && forms[1]) {
+    cards.push(makeWordReadingQuestion({
+      ch,
+      form: forms[1],
+      occ,
+      kanjiMap,
+      familiarKanjiSet,
+      seed: `${seed}:f2`,
+      sourceTag,
+      reviewLabel,
+      stage: 3,
+      sameAsA: forms[0]
+    }));
+  }
+
+  return cards;
 }
 
 /**
- * Builds an active-recall quiz deck for the end of a reading part + up to 2 due SRS review kanji.
+ * Interleaves questions cleanly so the same kanji is never tested back-to-back.
  */
-export function buildPartQuizDeck({ chapter, part, dict, kanjiStates, settings = {}, now = Date.now() }) {
-  const maxKanji = Number(settings.quizSize || 8);
+function interleaveWithSpacing(waves, seed) {
+  const flatWaves = waves.map((w) => deterministicShuffle(w, seed));
+  const merged = flatWaves.flat();
+  if (merged.length <= 2) return merged;
+
+  const result = [];
+  const pending = [...merged];
+  const recent = [];
+
+  while (pending.length) {
+    let pickIdx = pending.findIndex((q) => !recent.includes(q.ch));
+    if (pickIdx < 0) {
+      // Relax cooldown if fewer distinct kanji remain
+      pickIdx = pending.findIndex((q) => result.length === 0 || q.ch !== result[result.length - 1].ch);
+      if (pickIdx < 0) pickIdx = 0;
+    }
+    const [picked] = pending.splice(pickIdx, 1);
+    result.push(picked);
+    recent.push(picked.ch);
+    if (recent.length > 3) recent.shift();
+  }
+  return result;
+}
+
+/**
+ * Builds the post-part checkpoint quiz covering 100% of unmastered kanji in `[part.start, part.end)`
+ * PLUS due SRS reviews from previous parts and previous chapters, using multi-form questions
+ * and visually confusable distractors.
+ */
+export function buildPartQuizDeck({
+  chapter,
+  part,
+  dict,
+  kanjiStates,
+  settings = {},
+  studyStep = 0,
+  now = Date.now()
+}) {
   const kanjiMap = dict?.kanjiMap || {};
+  const skipJlpt = Number(settings.testSkipJlpt ?? 0);
+  const reviewQuota = Number(settings.reviewQuota ?? 6);
   const occMap = extractPartKanjiOccurrences(chapter, part, dict);
 
-  const candidates = [];
-  let skippedRareCount = 0;
+  // Build familiar kanji pool = whole chapter's kanji + all tracked kanjiStates
+  const familiarKanjiSet = new Set();
+  for (const p of chapter?.paragraphs || []) {
+    for (const kch of extractKanjiChars(getParagraphPlainText(p))) familiarKanjiSet.add(kch);
+  }
+  for (const kch of kanjiStates?.keys?.() || []) familiarKanjiSet.add(kch);
 
+  // 1. 100% of unmastered target kanji inside the current part!
+  const targetItems = [];
   for (const [ch, occ] of occMap.entries()) {
     const st = kanjiStates?.get?.(ch);
     if (st?.status === 'known' || st?.status === 'ignore') continue;
-
-    const kInfo = kanjiMap[ch];
-    if (!kInfo || (!kInfo.ru?.length && !kInfo.en?.length)) continue;
-
-    const practical = isPracticalKanji(ch, kanjiMap);
-    if (!practical && st?.status !== 'learning') {
-      if (!kInfo.j || kInfo.j <= 3) skippedRareCount++;
-      continue;
-    }
-
-    let score = 0;
-    if (st?.status === 'learning' || (st?.lapses || 0) > 0) score += 100;
-    if (kInfo.j === 3) score += 42;
-    else if (kInfo.j === 2) score += 34;
-    else if (kInfo.j === 1) score += 22;
-    else if (kInfo.g >= 1 && kInfo.g <= 8) score += 16;
-    score += Math.min(occ.count, 5) * 6;
-    if (occ.isDaily) score += 10;
-    if (part?.newPracticalKanji?.includes(ch)) score += 8;
-
-    candidates.push({ ch, occ, score, kInfo });
+    if (!isTargetKanji(ch, kanjiMap, { skipJlpt })) continue;
+    targetItems.push({ ch, occ });
   }
+  const targetSet = new Set(targetItems.map((x) => x.ch));
 
-  candidates.sort((a, b) => b.score - a.score);
-  const chosenPart = candidates.slice(0, maxKanji);
-  const chosenSet = new Set(chosenPart.map((c) => c.ch));
-
-  // Pull up to 2 overdue SRS kanji from previous parts/chapters
-  const dueSrs = [];
-  if (kanjiStates) {
-    const duePool = [];
+  // 2. Pull up to `reviewQuota` due kanji from earlier parts AND earlier chapters!
+  const reviewItems = [];
+  if (kanjiStates && reviewQuota > 0) {
+    const pool = [];
     for (const st of kanjiStates.values()) {
-      if (!st?.ch || chosenSet.has(st.ch)) continue;
-      if (st.status !== 'known' && st.status !== 'learning') continue;
-      if (st.nextReviewAt && st.nextReviewAt <= now && kanjiMap[st.ch]) {
-        duePool.push({ st, overdue: now - st.nextReviewAt });
-      }
+      if (!st?.ch || targetSet.has(st.ch) || !kanjiMap[st.ch]) continue;
+      if (st.status !== 'learning' && st.status !== 'known') continue;
+      if (st.manualKnown && (!st.nextReviewAt || now < st.nextReviewAt)) continue;
+
+      const testedRecentlySameStep = st.lastTestedStep !== undefined && st.lastTestedStep >= studyStep;
+      const stepDue = st.nextReviewStep !== undefined
+        ? studyStep >= st.nextReviewStep
+        : (st.reps > 0); // migrate v10 passed kanji seamlessly into review loop!
+      const timeDue = Boolean(st.nextReviewAt && now >= st.nextReviewAt);
+      const isLearning = st.status === 'learning' && !testedRecentlySameStep;
+
+      if (!isLearning && !stepDue && !timeDue) continue;
+
+      const crossChapter = Boolean(st.firstChapterId && chapter?.id && st.firstChapterId !== chapter.id);
+      const stepOverdue = st.nextReviewStep !== undefined ? Math.max(0, studyStep - st.nextReviewStep) : 2;
+      const sc =
+        (isLearning ? 120 : 40) +
+        ((st.lapses || 0) * 18) +
+        (crossChapter ? 45 : 0) +
+        Math.min(60, stepOverdue * 12) +
+        (timeDue ? 25 : 0) -
+        ((st.srsBox || 0) * 4);
+
+      pool.push({ ch: st.ch, st, sc, crossChapter });
     }
-    duePool.sort((a, b) => b.overdue - a.overdue);
-    dueSrs.push(...duePool.slice(0, 2).map((x) => x.st.ch));
+    pool.sort((a, b) => b.sc - a.sc);
+    reviewItems.push(...pool.slice(0, reviewQuota));
   }
 
-  const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}`;
-  const stage1 = [];
-  const stage2 = [];
+  const chIdx = (dict?.manifest?.chapters || []).findIndex((c) => c.id === chapter?.id);
+  const currentChIdx = chIdx >= 0 ? chIdx : 999;
+  const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}:s${studyStep}`;
 
-  for (const item of chosenPart) {
-    const qs = buildKanjiQuestions({ ch: item.ch, occ: item.occ, dict, seed, twoStage: true });
-    for (const q of qs) {
-      q.source = 'part';
-      if (q.stage === 1) stage1.push(q);
-      else stage2.push(q);
+  const wave1 = [];
+  const wave2 = [];
+  const wave3 = [];
+
+  for (const item of targetItems) {
+    const cards = buildKanjiCardBundle({
+      ch: item.ch,
+      occ: item.occ,
+      dict,
+      currentChIdx,
+      familiarKanjiSet,
+      seed,
+      sourceTag: 'part',
+      fullForms: true
+    });
+    for (const c of cards) {
+      if (c.stage === 1) wave1.push(c);
+      else if (c.stage === 2) wave2.push(c);
+      else wave3.push(c);
     }
   }
-  for (const srsCh of dueSrs) {
-    const qs = buildKanjiQuestions({ ch: srsCh, occ: null, dict, seed: `${seed}:srs`, twoStage: false });
-    if (qs[0]) {
-      qs[0].source = 'srs';
-      stage1.push(qs[0]);
+
+  const epNumFor = (firstChapterId) => {
+    const m = dict?.manifest?.chapters?.find((x) => x.id === firstChapterId);
+    return m?.ep ? `гл. ${m.ep}` : '';
+  };
+
+  for (const rItem of reviewItems) {
+    const { ch, st, crossChapter } = rItem;
+    const chLabel = crossChapter ? epNumFor(st.firstChapterId) : '';
+    const reviewLabel = chLabel ? `🔁 Повтор · ${chLabel}` : '🔁 Повтор';
+    const needTwoCards = st.status === 'learning' || (st.srsBox || 0) <= 1;
+
+    const cards = buildKanjiCardBundle({
+      ch,
+      occ: null,
+      dict,
+      currentChIdx,
+      familiarKanjiSet,
+      seed: `${seed}:rev`,
+      sourceTag: 'srs',
+      reviewLabel,
+      fullForms: needTwoCards
+    });
+    // Cap review item at 2 cards (1 reading + optional meaning) so new part kanji lead cleanly
+    for (const c of cards.slice(0, needTwoCards ? 2 : 1)) {
+      if (c.stage === 1) wave1.push(c);
+      else wave2.push(c);
     }
   }
-
-  const questions = [
-    ...deterministicShuffle(stage1, `${seed}:s1`),
-    ...deterministicShuffle(stage2, `${seed}:s2`)
-  ];
 
   return {
-    targetKanji: chosenPart.map((x) => x.ch),
-    dueSrsKanji: dueSrs,
-    allCandidateCount: candidates.length,
-    skippedRareCount,
+    targetKanji: targetItems.map((x) => x.ch),
+    reviewKanji: reviewItems.map((x) => x.ch),
+    dueSrsKanji: reviewItems.map((x) => x.ch),
+    allCandidateCount: targetItems.length,
+    skippedRareCount: 0,
     occMap,
-    questions
+    questions: interleaveWithSpacing([wave1, wave2, wave3], seed)
   };
 }
 
 /**
  * Builds a context-free SRS review deck from overdue or 'learning' kanji in user's progress.
  */
-export function buildSrsReviewDeck({ dict, kanjiStates, limit = 10, now = Date.now() }) {
+export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 0, now = Date.now() }) {
   const kanjiMap = dict?.kanjiMap || {};
-  const pool = [];
+  const familiarKanjiSet = new Set();
+  for (const kch of kanjiStates?.keys?.() || []) familiarKanjiSet.add(kch);
 
+  const pool = [];
   for (const st of kanjiStates?.values?.() || []) {
     if (!st?.ch || !kanjiMap[st.ch]) continue;
     if (st.status !== 'learning' && st.status !== 'known') continue;
-    const isDue = !st.nextReviewAt || st.nextReviewAt <= now;
-    if (st.status === 'known' && !isDue) continue;
+    const isDueTime = !st.nextReviewAt || st.nextReviewAt <= now;
+    const isDueStep = st.nextReviewStep !== undefined && studyStep >= st.nextReviewStep;
+    if (st.status === 'known' && !isDueTime && !isDueStep) continue;
 
-    const score =
+    const sc =
       (st.status === 'learning' ? 100 : 40) +
       ((st.lapses || 0) * 15) +
-      (isDue ? 50 : 0) -
+      (isDueTime || isDueStep ? 50 : 0) -
       (st.srsBox || 0) * 5;
-    pool.push({ ch: st.ch, score, updatedAt: st.updatedAt || 0 });
+    pool.push({ ch: st.ch, sc, updatedAt: st.updatedAt || 0 });
   }
 
-  pool.sort((a, b) => b.score - a.score || a.updatedAt - b.updatedAt);
+  pool.sort((a, b) => b.sc - a.sc || a.updatedAt - b.updatedAt);
   const picked = pool.slice(0, limit);
   const seed = `srs:${Math.floor(now / 60000)}`;
-  const stage1 = [];
-  const stage2 = [];
+  const wave1 = [];
+  const wave2 = [];
+  const wave3 = [];
 
   for (const item of picked) {
-    const qs = buildKanjiQuestions({ ch: item.ch, occ: null, dict, seed, twoStage: true });
-    for (const q of qs) {
-      q.source = 'srs';
-      if (q.stage === 1) stage1.push(q);
-      else stage2.push(q);
+    const cards = buildKanjiCardBundle({
+      ch: item.ch,
+      occ: null,
+      dict,
+      currentChIdx: 999,
+      familiarKanjiSet,
+      seed,
+      sourceTag: 'srs',
+      reviewLabel: '🔁 SRS',
+      fullForms: true
+    });
+    for (const c of cards) {
+      if (c.stage === 1) wave1.push(c);
+      else if (c.stage === 2) wave2.push(c);
+      else wave3.push(c);
     }
   }
 
   return {
     targetKanji: picked.map((x) => x.ch),
-    questions: [...deterministicShuffle(stage1, seed), ...deterministicShuffle(stage2, seed)]
+    questions: interleaveWithSpacing([wave1, wave2, wave3], seed)
   };
 }
 
 /**
- * Updates Leitner / SM-2 interval schedule for a kanji after quiz completion.
+ * Dual-loop expanding SRS schedule: advances both step-count (`nextReviewStep`) for cross-part/chapter recall
+ * AND wall-clock interval (`nextReviewAt`).
  */
-export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, now = Date.now() }) {
+export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, studyStep = 0, chapterId = '', now = Date.now() }) {
   const ch = prevState?.ch;
+  const firstChapterId = prevState?.firstChapterId || chapterId || '';
+
   if (cleanPass) {
-    const nextBox = Math.min((prevState?.srsBox || 0) + 1, INTERVAL_DAYS.length - 1);
-    const intervalMs = INTERVAL_DAYS[nextBox] * DAY_MS;
+    const nextBox = Math.min((prevState?.srsBox || 0) + 1, STEP_INTERVALS.length - 1);
+    const stepDelta = STEP_INTERVALS[nextBox];
+    const dayDelta = DAY_INTERVALS[nextBox];
     return {
       ch,
       status: autoKnown ? 'known' : (prevState?.status || 'learning'),
       srsBox: nextBox,
-      nextReviewAt: now + intervalMs,
+      nextReviewStep: studyStep + stepDelta,
+      nextReviewAt: now + dayDelta * DAY_MS,
       reps: (prevState?.reps || 0) + 1,
       lapses: prevState?.lapses || 0,
+      firstChapterId,
+      lastTestedStep: studyStep,
+      manualKnown: false,
       updatedAt: now
     };
   }
+
   return {
     ch,
     status: 'learning',
     srsBox: 0,
-    nextReviewAt: now + 12 * 3600 * 1000,
+    nextReviewStep: studyStep + 1,
+    nextReviewAt: now + 6 * 3600 * 1000,
     reps: prevState?.reps || 0,
     lapses: (prevState?.lapses || 0) + 1,
+    firstChapterId,
+    lastTestedStep: studyStep,
+    manualKnown: false,
     updatedAt: now
   };
 }

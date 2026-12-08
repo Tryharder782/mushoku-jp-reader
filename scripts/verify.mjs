@@ -19,7 +19,10 @@ import { DictionaryStore } from '../app/js/dict.js';
 import { formatRuGloss, analyzeWordContext, analyzeKanjiContext } from '../app/js/context-helper.js';
 import {
   isPracticalKanji,
+  isTargetKanji,
   computeChapterParts,
+  computeAdaptiveChapterParts,
+  getVisuallySimilarKanji,
   buildPartQuizDeck,
   applyKanjiSrsResult
 } from '../app/js/study-engine.js';
@@ -394,6 +397,9 @@ async function main() {
   assert(!kanjiPayload.kanji['抱'].ru.includes('гейша'), '抱 gloss must not be гейша');
   assert(!kanjiPayload.kanji['勤'].ru.some((x) => x.includes('проститут')), '勤 gloss must not include проститутки');
   assert(!kanjiPayload.kanji['務'].ru.some((x) => x.includes('проститут')), '務 gloss must not include проститутки');
+  assert(!kanjiPayload.kanji['乳'].ru[0].includes('уст.'), '乳 first gloss must not be уст.');
+  assert(!kanjiPayload.kanji['回'].ru[0].includes('игра'), '回 first gloss must not be игра');
+  assert(!kanjiPayload.kanji['精'].ru[0].includes('призрак'), '精 first gloss must not be призрак');
   const charaSearch = store.search('キャラ', 10);
   assert.equal(charaSearch.words[0]?.id, '1923480', 'Searching キャラ must rank キャラ (персонаж) #1 above 伽羅');
 
@@ -409,50 +415,133 @@ async function main() {
     assert(m.length >= 1, `Expected detectIdioms to match "${exprPhrase}"`);
   }
 
-  // Verify Chunking & Active-Recall Study Engine
-  const parts218 = computeChapterParts(ch218, kanjiPayload.kanji);
-  assert(parts218.length >= 8, `Expected mt-218 to split into >= 8 parts, got ${parts218.length}`);
-  assert.equal(parts218[0].start, 0);
-  assert.equal(parts218[parts218.length - 1].end, ch218.paragraphs.length);
-  for (let idx = 1; idx < parts218.length; idx++) {
-    assert.equal(parts218[idx].start, parts218[idx - 1].end, 'Chapter parts must be contiguous');
-  }
-  assert(parts218.some((pt) => pt.end === 258 || pt.end === 459), 'Expected chapter splitter to snap to scene break');
+  // Verify Adaptive Chunking, 100%-Coverage Quizzes, Visual-Similarity Distractors & Dual-Loop SRS (v11)
+  const legacyParts = computeChapterParts(ch218, kanjiPayload.kanji);
+  assert(legacyParts.some((pt) => pt.end === 258 || pt.end === 459), 'Expected scene break snapping on legacy splitter');
 
-  const testKanjiStates = new Map([['王', { ch: '王', status: 'known' }]]);
-  const quizDeck = buildPartQuizDeck({
-    chapter: ch218,
-    part: parts218[0],
-    dict: store,
-    kanjiStates: testKanjiStates,
-    settings: { quizSize: 8 }
+  const adaptParts = computeAdaptiveChapterParts(ch218, kanjiPayload.kanji, new Map(), null, {
+    targetNewKanji: 11,
+    skipJlpt: 0
   });
-  assert(quizDeck.targetKanji.length > 0 && quizDeck.targetKanji.length <= 8, 'Part quiz must cap target kanji cleanly');
-  assert(!quizDeck.targetKanji.includes('王'), 'Known kanji must be excluded from new part quiz targets');
-  for (const ch of quizDeck.targetKanji) {
-    assert(isPracticalKanji(ch, kanjiPayload.kanji), `Target kanji ${ch} must be practical (non-N5/N4, non-rare)`);
+  assert(adaptParts.length >= 15, `Expected adaptive chunking on mt-218 to produce >=15 bite-sized parts, got ${adaptParts.length}`);
+  assert.equal(adaptParts[0].start, 0);
+  assert.equal(adaptParts[adaptParts.length - 1].end, ch218.paragraphs.length);
+  for (let idx = 1; idx < adaptParts.length; idx++) {
+    assert.equal(adaptParts[idx].start, adaptParts[idx - 1].end, 'Adaptive chapter parts must be contiguous');
   }
-  const transferQs = quizDeck.questions.filter((q) => q.type === 'transfer_reading');
-  assert(transferQs.length >= 4, 'Expected transfer_reading questions using unseen compounds');
-  for (const q of quizDeck.questions) {
-    assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
-    assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
-    if (q.type === 'transfer_reading' && q.sampleWord) {
-      assert.notEqual(q.transferWord, q.sampleWord, 'Transfer quiz word must differ from chapter word');
+  assert(
+    adaptParts[0].newKanji.length >= 8 && adaptParts[0].newKanji.length <= 16,
+    `Expected Part 1 of mt-218 to have 8..16 new kanji, got ${adaptParts[0].newKanji.length}`
+  );
+
+  // Locking Part 1 & marking its kanji known preserves Part 1 boundaries and starts Part 2 right after it
+  const lockedState = new Map();
+  for (const kch of adaptParts[0].allUnknownKanji) {
+    lockedState.set(kch, { ch: kch, status: 'known', srsBox: 1, nextReviewStep: 2, firstChapterId: 'mt-218', reps: 1 });
+  }
+  const lockedAdapt = computeAdaptiveChapterParts(
+    ch218,
+    kanjiPayload.kanji,
+    lockedState,
+    { lockedParts: [{ start: adaptParts[0].start, end: adaptParts[0].end }] },
+    { targetNewKanji: 11, skipJlpt: 0 }
+  );
+  assert.equal(lockedAdapt[0].start, 0);
+  assert.equal(lockedAdapt[0].end, adaptParts[0].end, 'Locked Part 1 span must remain invariant');
+  assert.equal(lockedAdapt[1].start, adaptParts[0].end, 'Part 2 must start immediately after locked Part 1');
+  assert(lockedAdapt[1].newKanji.length >= 8 && lockedAdapt[1].newKanji.length <= 16, 'Part 2 must adapt cleanly around 11 unknown kanji');
+
+  // 100% coverage & multi-form checks on Part 1 (skipJlpt=0, 0 kanji known yet)
+  const deckP1 = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[0],
+    dict: store,
+    kanjiStates: new Map(),
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 1
+  });
+  for (const kch of adaptParts[0].allUnknownKanji) {
+    if (isTargetKanji(kch, kanjiPayload.kanji, { skipJlpt: 0 })) {
+      assert(deckP1.targetKanji.includes(kch), `Part 1 kanji ${kch} must be 100% included in quiz (no cap!)`);
     }
   }
-  const srsPass = applyKanjiSrsResult({ ch: '隊', srsBox: 0, reps: 0, lapses: 0 }, { cleanPass: true, autoKnown: true, now: 1000 });
+  const readingCardsByKanji = new Map();
+  let hasNovelCard = false;
+  let hasOutsideCard = false;
+  for (let qi = 0; qi < deckP1.questions.length; qi++) {
+    const q = deckP1.questions[qi];
+    assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
+    assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
+    if (q.type === 'meaning') {
+      assert(!q.options.some((o) => o.toLowerCase().includes('уст.')), `Meaning distractor in ${q.id} must not be "уст."`);
+    }
+    if (q.type === 'transfer_reading') {
+      if (q.fromNovel) hasNovelCard = true;
+      else {
+        hasOutsideCard = true;
+        if (q.sampleWord) assert.notEqual(q.transferWord, q.sampleWord, 'Outside-novel card must differ from part word');
+      }
+      readingCardsByKanji.set(q.ch, (readingCardsByKanji.get(q.ch) || 0) + 1);
+    }
+    if (qi > 0) {
+      assert.notEqual(q.ch, deckP1.questions[qi - 1].ch, `Consecutive questions ${qi - 1} & ${qi} must not repeat ${q.ch}`);
+    }
+  }
+  assert(hasNovelCard && hasOutsideCard, 'Quiz must mix novel words (without context) and outside-novel compounds');
+  const multiFormKanjiCount = [...readingCardsByKanji.values()].filter((c) => c >= 2).length;
+  assert(multiFormKanjiCount >= Math.floor(deckP1.targetKanji.length * 0.7), `Expected >=70% of Part 1 kanji to have >=2 reading forms, got ${multiFormKanjiCount}/${deckP1.targetKanji.length}`);
+
+  // Visual similarity check
+  const simJou = getVisuallySimilarKanji('情', kanjiPayload.kanji, 10).map((x) => x.ch);
+  const overlapJou = ['晴', '清', '青', '請', '精', '静'].filter((x) => simJou.includes(x));
+  assert(overlapJou.length >= 2, `Expected IDF kradfile similarity for 情 to include >=2 青-family kanji, got ${simJou.join(',')}`);
+
+  // Dual-loop cross-part & cross-chapter SRS verification
+  const srsPass = applyKanjiSrsResult(
+    { ch: '法', srsBox: 0, reps: 0, lapses: 0 },
+    { cleanPass: true, autoKnown: true, studyStep: 1, chapterId: 'mt-218', now: 1000 }
+  );
   assert.equal(srsPass.status, 'known');
   assert.equal(srsPass.srsBox, 1);
-  assert(srsPass.nextReviewAt > 1000);
-  const srsFail = applyKanjiSrsResult(srsPass, { cleanPass: false, autoKnown: true, now: 2000 });
+  assert.equal(srsPass.nextReviewStep, 2, 'First clean pass (srsBox=1) must schedule review in the very next part (step + 1)');
+  assert.equal(srsPass.firstChapterId, 'mt-218');
+
+  const reviewStatesP2 = new Map([['法', srsPass]]);
+  const deckP2 = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[1],
+    dict: store,
+    kanjiStates: reviewStatesP2,
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 2
+  });
+  assert(deckP2.reviewKanji.includes('法'), 'Due kanji 法 from Part 1 must automatically enter Part 2 review queue');
+
+  // Cross-chapter review: kanji learned in mt-218 due during mt-219 Part 1
+  const crossStates = new Map([['法', srsPass]]);
+  const parts219 = computeAdaptiveChapterParts(ch219, kanjiPayload.kanji, crossStates, null, { targetNewKanji: 11, skipJlpt: 0 });
+  const deck219 = buildPartQuizDeck({
+    chapter: ch219,
+    part: parts219[0],
+    dict: store,
+    kanjiStates: crossStates,
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 2
+  });
+  assert(
+    deck219.reviewKanji.includes('法') || deck219.targetKanji.includes('法'),
+    'Due kanji 法 from mt-218 must resurface in mt-219 checkpoint quiz'
+  );
+
+  const srsFail = applyKanjiSrsResult(srsPass, { cleanPass: false, autoKnown: true, studyStep: 2, chapterId: 'mt-218', now: 2000 });
   assert.equal(srsFail.status, 'learning');
   assert.equal(srsFail.srsBox, 0);
   assert.equal(srsFail.lapses, 1);
+  assert.equal(srsFail.nextReviewStep, 3);
 
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v10') && distSw.includes('./js/study-engine.js'), 'Expected v10 SW & study-engine.js cached');
-  console.log('✓ v10 homophone, 100% kanji RU, idiom & active-recall study engine tests passed.');
+  assert(distSw.includes('mt-jp-reader-v11') && distSw.includes('./js/study-engine.js'), 'Expected v11 SW & study-engine.js cached');
+  console.log('✓ v11 adaptive 100%-coverage parts, visual distractors, multi-form & cross-part/chapter SRS tests passed.');
 
   let totalDictToks = 0;
   let ruDictToks = 0;

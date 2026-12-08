@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-jp-reader-v10c';
+const CACHE_NAME = 'mt-jp-reader-v11';
 const SHELL_ASSETS = [
   './',
   './index.html',

@@ -1120,3 +1120,102 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   font-size: 14px;
   font-weight: 700;
 }
+
+/* v11 Quick-Mark Pre-Filter, Confusable Notes & Question Source Badges */
+.cp-quick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+}
+.cp-quick-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cp-quick-btn.active {
+  border-color: var(--daily);
+  background: rgba(52, 211, 153, 0.16);
+  color: var(--daily);
+}
+.cp-k-chip.is-quick-mark {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+.cp-k-chip.is-marked-known {
+  opacity: 0.48;
+  border-color: var(--daily);
+  background: rgba(52, 211, 153, 0.1);
+}
+.cp-k-chip.is-marked-known .cp-k-glyph {
+  color: var(--daily);
+  text-decoration: line-through;
+}
+
+.quiz-form-badge {
+  display: inline-block;
+  margin: 0 auto 2px;
+  padding: 2px 9px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+.quiz-form-badge.is-transfer {
+  border-color: rgba(52, 211, 153, 0.45);
+  color: var(--daily);
+}
+.quiz-form-badge.is-srs {
+  border-color: rgba(56, 189, 248, 0.45);
+  color: var(--learning);
+}
+.quiz-form-badge.is-novel {
+  border-color: rgba(232, 184, 91, 0.45);
+  color: var(--accent);
+}
+
+.quiz-confusables {
+  margin-top: 9px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.quiz-confusables-title {
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--idiom);
+  margin-bottom: 4px;
+}
+.quiz-conf-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.quiz-conf-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.quiz-conf-item strong {
+  font-family: var(--jp-font);
+  font-size: 15px;
+  color: var(--accent);
+}

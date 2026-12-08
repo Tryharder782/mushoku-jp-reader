@@ -191,16 +191,32 @@
 
           <div class="card">
             <h3>Чтение по частям и закрепление кандзи</h3>
-            <p class="muted-sm">Делит длинные главы на короткие части (~20 полезных кандзи уровня N3–N1) и запускает мини-тест без контекста, чтобы вы реально запоминали чтение и смысл.</p>
+            <p class="muted-sm">Делит главы на короткие части по числу новых для вас кандзи: в тест идут все 100% незнакомых кандзи части + повторение из прошлых частей и глав с похожими отвлекающими вариантами.</p>
             <div class="setting-field">
               <label><input type="checkbox" id="set-reading-parts" checked /> Разбивать главы на части с тестом кандзи после каждой части</label>
             </div>
             <div class="setting-field">
-              <label>Сколько кандзи закреплять за один мини-тест:</label>
-              <select id="set-quiz-size">
-                <option value="6">6 кандзи (~1 мин)</option>
-                <option value="8" selected>8 кандзи (рекомендуется · ~1.5 мин)</option>
-                <option value="12">12 кандзи (~2.5 мин)</option>
+              <label>Новых кандзи на часть (все 100% пойдут в тест):</label>
+              <select id="set-part-kanji-target">
+                <option value="8">8 кандзи (~2–3 мин тест)</option>
+                <option value="11" selected>11 кандзи (рекомендуется · ~3–4 мин)</option>
+                <option value="15">15 кандзи (~4–6 мин)</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label>Повторений из прошлых частей и глав в тесте:</label>
+              <select id="set-review-quota">
+                <option value="4">До 4 кандзи</option>
+                <option value="6" selected>До 6 кандзи (рекомендуется)</option>
+                <option value="10">До 10 кандзи</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label>Автопропуск базовых кандзи (JLPT):</label>
+              <select id="set-skip-jlpt">
+                <option value="0" selected>Ничего не пропускать — учить все, пока не отмечу «Знаю»</option>
+                <option value="5">Пропускать базовые N5</option>
+                <option value="4">Пропускать N5 и N4</option>
               </select>
             </div>
             <div class="setting-field">
