@@ -539,9 +539,70 @@ async function main() {
   assert.equal(srsFail.lapses, 1);
   assert.equal(srsFail.nextReviewStep, 3);
 
+  // v12 Chronological gating regression ('争' only appears starting at p74)
+  const futureLeakStates = new Map([
+    ['争', { ch: '争', status: 'learning', srsBox: 0, reps: 0, lapses: 1, nextReviewStep: 0, lastTestedStep: 0 }]
+  ]);
+  const deckP1Leak = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[0],
+    dict: store,
+    kanjiStates: futureLeakStates,
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 2
+  });
+  assert.equal(deckP1Leak.reviewKanji.length, 0, 'Chapter 1 Part 1 must never pull review kanji before they appear');
+  const deckP2Leak = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[1],
+    dict: store,
+    kanjiStates: futureLeakStates,
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 2
+  });
+  assert(!deckP2Leak.reviewKanji.includes('争'), 'Future kanji 争 (p74) must not enter Part 2 before p74');
+  const laterPart = adaptParts.find((pt) => pt.start > 74 && !pt.allUnknownKanji.includes('争'));
+  assert(laterPart, 'Expected a later part after p74 without 争 in its own text');
+  const deckLater = buildPartQuizDeck({
+    chapter: ch218,
+    part: laterPart,
+    dict: store,
+    kanjiStates: futureLeakStates,
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 2
+  });
+  assert(deckLater.reviewKanji.includes('争'), 'Kanji 争 must enter review queue after its first appearance at p74');
+  const souReadQ = deckLater.questions.find(
+    (q) => q.ch === '争' && (q.type === 'transfer_reading' || q.type === 'isolated_reading') && q.correct.length >= 2
+  );
+  assert(souReadQ, 'Expected a >=2-mora reading question for 争 in deckLater');
+  const multiMoraDist = souReadQ.options.filter((o) => o !== souReadQ.correct && o.length >= 2).length;
+  assert(multiMoraDist >= 2, `Expected >=2 multi-mora distractors for 争 (${souReadQ.correct}), got ${souReadQ.options.join(',')}`);
+
+  // v12 Exact finishQuiz studyStep cycle (quizStep=0 -> next step=1)
+  const step0Pass = applyKanjiSrsResult(
+    { ch: '法', srsBox: 0, reps: 0, lapses: 0 },
+    { cleanPass: true, autoKnown: true, studyStep: 0, chapterId: 'mt-218', partStart: 0, now: 3000 }
+  );
+  const step0Fail = applyKanjiSrsResult(
+    { ch: '魔', srsBox: 0, reps: 0, lapses: 0 },
+    { cleanPass: false, autoKnown: true, studyStep: 0, chapterId: 'mt-218', partStart: 0, now: 3000 }
+  );
+  const deckP2Cycle = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[1],
+    dict: store,
+    kanjiStates: new Map([['法', step0Pass], ['魔', step0Fail]]),
+    settings: { testSkipJlpt: 0, reviewQuota: 6 },
+    studyStep: 1
+  });
+  assert(deckP2Cycle.reviewKanji.includes('魔'), 'Failed kanji 魔 from Part 1 (step 0) must return in Part 2 (step 1)');
+  assert(deckP2Cycle.reviewKanji.includes('法'), 'Box-1 passed kanji 法 from Part 1 (step 0) must return in Part 2 (step 1)');
+  assert.equal(deckP2Cycle.questions[0].source, 'part', 'Question 1 must lead with a current-part kanji');
+
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v11') && distSw.includes('./js/study-engine.js'), 'Expected v11 SW & study-engine.js cached');
-  console.log('✓ v11 adaptive 100%-coverage parts, visual distractors, multi-form & cross-part/chapter SRS tests passed.');
+  assert(distSw.includes('mt-jp-reader-v12') && distSw.includes('./js/study-engine.js'), 'Expected v12 SW & study-engine.js cached');
+  console.log('✓ v12 adaptive 100%-coverage parts, chronological gating, visual distractors, multi-form & cross-part/chapter SRS tests passed.');
 
   let totalDictToks = 0;
   let ruDictToks = 0;

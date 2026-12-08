@@ -354,6 +354,12 @@ function renderTokenContent(span, tok, entry, wState, lastReadingMap) {
   }
 }
 
+function isPartPassed(chapterId, partIdx, part) {
+  const rec = partProgressMap[chapterId]?.completed?.[String(partIdx)];
+  if (!rec || !rec.span || !part) return false;
+  return rec.span.start === part.start && rec.span.end === part.end;
+}
+
 function renderPartBar() {
   const bar = $('#reader-part-bar');
   if (!bar) return;
@@ -366,9 +372,7 @@ function renderPartBar() {
 
   const total = currentChapterParts.length;
   const part = currentChapterParts[currentPartIdx];
-  const chProg = partProgressMap[currentChapter.id] || {};
-  const completedMap = chProg.completed || {};
-  const isPassed = Boolean(completedMap[String(currentPartIdx)]);
+  const isPassed = isPartPassed(currentChapter.id, currentPartIdx, part);
 
   bar.classList.remove('hidden');
   bar.innerHTML = `
@@ -377,7 +381,7 @@ function renderPartBar() {
       <div class="part-select-wrap">
         <select id="reader-part-select" aria-label="Выбор части главы">
           ${currentChapterParts.map((pt, idx) => {
-            const doneMark = completedMap[String(idx)] ? ' ✓' : '';
+            const doneMark = isPartPassed(currentChapter.id, idx, pt) ? ' ✓' : '';
             return `<option value="${idx}" ${idx === currentPartIdx ? 'selected' : ''}>Часть ${idx + 1} из ${total}${doneMark} (${pt.paraCount} абз.)</option>`;
           }).join('')}
         </select>
@@ -389,8 +393,8 @@ function renderPartBar() {
       <button type="button" class="part-step-btn" id="btn-part-next" ${currentPartIdx >= total - 1 ? 'disabled' : ''} aria-label="Следующая часть">▶</button>
     </div>
     <div class="part-dots" aria-hidden="true">
-      ${currentChapterParts.map((_, idx) => {
-        const cls = idx === currentPartIdx ? 'current' : (completedMap[String(idx)] ? 'done' : '');
+      ${currentChapterParts.map((pt, idx) => {
+        const cls = idx === currentPartIdx ? 'current' : (isPartPassed(currentChapter.id, idx, pt) ? 'done' : '');
         return `<span class="part-dot ${cls}" data-jump-part="${idx}"></span>`;
       }).join('')}
     </div>
@@ -431,7 +435,7 @@ function renderPartCheckpoint() {
     studyStep
   });
   const totalParts = currentChapterParts.length;
-  const isPassed = Boolean(partProgressMap[currentChapter.id]?.completed?.[String(currentPartIdx)]);
+  const isPassed = isPartPassed(currentChapter.id, currentPartIdx, part);
   const hasNextPart = currentPartIdx < totalParts - 1;
   const targetCount = deck.targetKanji.length;
   const reviewCount = deck.reviewKanji.length;
@@ -440,6 +444,11 @@ function renderPartCheckpoint() {
   const allChapters = dict.manifest?.chapters || [];
   const chIdx = allChapters.findIndex((c) => c.id === currentChapter.id);
   const nextChapterMeta = chIdx >= 0 && chIdx < allChapters.length - 1 ? allChapters[chIdx + 1] : null;
+  const cpSubText = targetCount > 0
+    ? `В тест пойдут <strong>ВСЕ ${targetCount}</strong> незнакомых кандзи части${reviewCount ? ` + <strong>${reviewCount}</strong> на повторение из прошлых частей/глав` : ''} (${deck.questions.length} вопросов, ~${Math.max(1, Math.round(deck.questions.length / 8))} мин).`
+    : (reviewCount > 0
+      ? `Все новые кандзи части уже отмечены как «Знаю»! В тесте — <strong>${reviewCount}</strong> на повторение из прошлых частей/глав (${deck.questions.length} вопросов).`
+      : `Все кандзи этой части уже отмечены как «Знаю»!`);
 
   box.classList.remove('hidden');
   box.innerHTML = `
@@ -448,11 +457,7 @@ function renderPartCheckpoint() {
         <div class="cp-title">Часть ${currentPartIdx + 1} из ${totalParts} прочитана</div>
         ${isPassed ? `<span class="badge reg-daily">✓ Закреплено</span>` : `<span class="badge jlpt-3">Контроль кандзи</span>`}
       </div>
-      <div class="cp-sub">
-        ${(targetCount + reviewCount) > 0
-          ? `В тест пойдут <strong>ВСЕ ${targetCount}</strong> незнакомых кандзи части${reviewCount ? ` + <strong>${reviewCount}</strong> на повторение из прошлых частей/глав` : ''} (${deck.questions.length} вопросов, ~${Math.max(1, Math.round(deck.questions.length / 8))} мин).`
-          : `Все кандзи этой части уже отмечены как «Знаю»!`}
-      </div>
+      <div class="cp-sub">${cpSubText}</div>
       ${chipList.length > 0 ? `
         <div class="cp-quick-bar">
           <button type="button" id="btn-cp-quickmark" class="cp-quick-btn ${quickMarkMode ? 'active' : ''}">
@@ -470,6 +475,21 @@ function renderPartCheckpoint() {
               ${firstMean ? `<span class="cp-k-mean">${esc(firstMean)}</span>` : ''}
             </button>`;
           }).join('')}
+        </div>
+      ` : ''}
+      ${deck.reviewKanji.length > 0 ? `
+        <div class="cp-review-block">
+          <div class="cp-review-label">🔁 На повторение из прошлых частей/глав (${deck.reviewKanji.length}):</div>
+          <div class="cp-kanji-chips cp-review-chips">
+            ${deck.reviewKanji.map((kch) => {
+              const kInfo = dict.getKanji(kch);
+              const firstMean = (kInfo?.ru?.[0] || '').split(/[,;]/)[0];
+              return `<button type="button" class="cp-k-chip is-review" data-cp-review="${esc(kch)}" title="Открыть разбор кандзи">
+                <span class="cp-k-glyph">${esc(kch)}</span>
+                ${firstMean ? `<span class="cp-k-mean">${esc(firstMean)}</span>` : ''}
+              </button>`;
+            }).join('')}
+          </div>
         </div>
       ` : ''}
       <div class="cp-actions">
@@ -521,6 +541,10 @@ function renderPartCheckpoint() {
         inspectSingleKanji(kch, { resetStack: true });
       }
     };
+  });
+
+  box.querySelectorAll('[data-cp-review]').forEach((btn) => {
+    btn.onclick = () => inspectSingleKanji(btn.dataset.cpReview, { resetStack: true });
   });
 
   $('#btn-start-part-quiz')?.addEventListener('click', () => openPartQuiz());
@@ -1721,7 +1745,7 @@ async function finishQuiz() {
   if (!activeQuiz) return;
   const now = Date.now();
   const autoKnown = settings.autoKnownOnQuizPass !== false;
-  studyStep = await incrementStudyStep();
+  const quizStep = studyStep;
   const summaryResults = [];
   let cleanCount = 0;
 
@@ -1736,8 +1760,9 @@ async function finishQuiz() {
     const updated = applyKanjiSrsResult(prev, {
       cleanPass,
       autoKnown,
-      studyStep,
+      studyStep: quizStep,
       chapterId: activeQuiz.chapterId || prev.firstChapterId || '',
+      partStart: activeQuiz.partSpan?.start,
       now
     });
     const savedRec = await setKanjiState(ch, updated.status, updated);
@@ -1750,6 +1775,7 @@ async function finishQuiz() {
     });
   }
 
+  studyStep = await incrementStudyStep();
   activeQuiz.summaryResults = summaryResults;
   if (activeQuiz.mode === 'part') {
     partProgressMap = await savePartProgress(
@@ -1802,12 +1828,12 @@ function renderQuizModal() {
       const k = dict.getKanji(item.ch);
       const mean = (k?.ru?.[0] || '').split(/[,;]/)[0];
       const st = kanjiStates.get(item.ch)?.status || 'learning';
-      const stepDelta = item.record?.nextReviewStep !== undefined
-        ? Math.max(1, item.record.nextReviewStep - studyStep)
+      const quizzesUntil = item.record?.nextReviewStep !== undefined
+        ? Math.max(1, item.record.nextReviewStep - studyStep + 1)
         : null;
-      const stepText = stepDelta === 1
+      const stepText = quizzesUntil === 1
         ? 'повтор в след. части'
-        : (stepDelta ? `повтор через ${stepDelta} тест.` : 'в повторении');
+        : (quizzesUntil ? `повтор через ${quizzesUntil} тест.` : 'в повторении');
       return `
         <div class="quiz-sum-row">
           <div class="quiz-sum-left">

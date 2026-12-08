@@ -162,6 +162,7 @@ export async function savePartProgress(chapterId, partIdx, resultObj = null, loc
     cur.completed = cur.completed || {};
     cur.completed[String(partIdx)] = {
       ...resultObj,
+      span: lockedSpan ? { start: lockedSpan.start, end: lockedSpan.end } : (resultObj.span || null),
       passedAt: resultObj.passedAt || Date.now()
     };
   }

@@ -641,9 +641,9 @@ function pickConfusableReadingDistractors({
         const lenDiff = Math.abs(h.length - correctReading.length);
         let sc = simScore * 95 + (isFam ? 36 : 0) + (tier === 1 ? 12 : 0);
         if (normType) sc += (grp.type === normType ? 48 : -15);
-        if (lenDiff === 0) sc += 28;
-        else if (lenDiff === 1) sc += 10;
-        else sc -= 25;
+        if (lenDiff === 0) sc += 48;
+        else if (lenDiff === 1) sc += (correctReading.length >= 2 && h.length === 1 ? -18 : 6);
+        else sc -= 38;
 
         const prev = scoredReads.get(h);
         if (!prev || sc > prev.score) {
@@ -1128,7 +1128,13 @@ function interleaveWithSpacing(waves, seed) {
   const recent = [];
 
   while (pending.length) {
-    let pickIdx = pending.findIndex((q) => !recent.includes(q.ch));
+    let pickIdx = -1;
+    if (result.length === 0) {
+      pickIdx = pending.findIndex((q) => q.source === 'part');
+    }
+    if (pickIdx < 0) {
+      pickIdx = pending.findIndex((q) => !recent.includes(q.ch));
+    }
     if (pickIdx < 0) {
       // Relax cooldown if fewer distinct kanji remain
       pickIdx = pending.findIndex((q) => result.length === 0 || q.ch !== result[result.length - 1].ch);
@@ -1178,7 +1184,23 @@ export function buildPartQuizDeck({
   }
   const targetSet = new Set(targetItems.map((x) => x.ch));
 
-  // 2. Pull up to `reviewQuota` due kanji from earlier parts AND earlier chapters!
+  // 2. Pull up to `reviewQuota` due kanji from earlier parts AND earlier chapters (chronologically gated)!
+  const manifestChapters = dict?.manifest?.chapters || dict?.novelHistory?.chapters || [];
+  const chIdx = manifestChapters.findIndex((c) => c.id === chapter?.id);
+  const currentChIdx = chIdx >= 0 ? chIdx : -1;
+  const partStart = Number(part?.start ?? 0);
+
+  const hasAppearedBeforePart = (kch, st) => {
+    if (currentChIdx === 0 && partStart === 0) return false;
+    const kHist = dict?.novelHistory?.kanji?.[kch];
+    if (currentChIdx >= 0 && Array.isArray(kHist) && kHist.length) {
+      return kHist.some((occ) => Array.isArray(occ) && occ.length >= 2 && (occ[0] < currentChIdx || (occ[0] === currentChIdx && occ[1] < partStart)));
+    }
+    if (partStart === 0 && (!st.firstChapterId || st.firstChapterId === chapter?.id)) return false;
+    if (st.firstChapterId === chapter?.id && typeof st.firstPartStart === 'number' && st.firstPartStart >= partStart) return false;
+    return true;
+  };
+
   const reviewItems = [];
   if (kanjiStates && reviewQuota > 0) {
     const pool = [];
@@ -1186,6 +1208,7 @@ export function buildPartQuizDeck({
       if (!st?.ch || targetSet.has(st.ch) || !kanjiMap[st.ch]) continue;
       if (st.status !== 'learning' && st.status !== 'known') continue;
       if (st.manualKnown && (!st.nextReviewAt || now < st.nextReviewAt)) continue;
+      if (!hasAppearedBeforePart(st.ch, st)) continue;
 
       const testedRecentlySameStep = st.lastTestedStep !== undefined && st.lastTestedStep >= studyStep;
       const stepDue = st.nextReviewStep !== undefined
@@ -1212,8 +1235,7 @@ export function buildPartQuizDeck({
     reviewItems.push(...pool.slice(0, reviewQuota));
   }
 
-  const chIdx = (dict?.manifest?.chapters || []).findIndex((c) => c.id === chapter?.id);
-  const currentChIdx = chIdx >= 0 ? chIdx : 999;
+  const bundleChIdx = currentChIdx >= 0 ? currentChIdx : 999;
   const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}:s${studyStep}`;
 
   const wave1 = [];
@@ -1225,7 +1247,7 @@ export function buildPartQuizDeck({
       ch: item.ch,
       occ: item.occ,
       dict,
-      currentChIdx,
+      currentChIdx: bundleChIdx,
       familiarKanjiSet,
       seed,
       sourceTag: 'part',
@@ -1246,14 +1268,14 @@ export function buildPartQuizDeck({
   for (const rItem of reviewItems) {
     const { ch, st, crossChapter } = rItem;
     const chLabel = crossChapter ? epNumFor(st.firstChapterId) : '';
-    const reviewLabel = chLabel ? `🔁 Повтор · ${chLabel}` : '🔁 Повтор';
+    const reviewLabel = chLabel ? `🔁 Повтор · ${chLabel}` : '🔁 Повтор · прошл. части';
     const needTwoCards = st.status === 'learning' || (st.srsBox || 0) <= 1;
 
     const cards = buildKanjiCardBundle({
       ch,
       occ: null,
       dict,
-      currentChIdx,
+      currentChIdx: bundleChIdx,
       familiarKanjiSet,
       seed: `${seed}:rev`,
       sourceTag: 'srs',
@@ -1338,9 +1360,12 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
  * Dual-loop expanding SRS schedule: advances both step-count (`nextReviewStep`) for cross-part/chapter recall
  * AND wall-clock interval (`nextReviewAt`).
  */
-export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, studyStep = 0, chapterId = '', now = Date.now() }) {
+export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, studyStep = 0, chapterId = '', partStart = undefined, now = Date.now() }) {
   const ch = prevState?.ch;
   const firstChapterId = prevState?.firstChapterId || chapterId || '';
+  const firstPartStart = prevState?.firstPartStart !== undefined
+    ? prevState.firstPartStart
+    : (typeof partStart === 'number' ? partStart : undefined);
 
   if (cleanPass) {
     const nextBox = Math.min((prevState?.srsBox || 0) + 1, STEP_INTERVALS.length - 1);
@@ -1355,6 +1380,7 @@ export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, st
       reps: (prevState?.reps || 0) + 1,
       lapses: prevState?.lapses || 0,
       firstChapterId,
+      firstPartStart,
       lastTestedStep: studyStep,
       manualKnown: false,
       updatedAt: now
@@ -1370,6 +1396,7 @@ export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, st
     reps: prevState?.reps || 0,
     lapses: (prevState?.lapses || 0) + 1,
     firstChapterId,
+    firstPartStart,
     lastTestedStep: studyStep,
     manualKnown: false,
     updatedAt: now
