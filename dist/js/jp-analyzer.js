@@ -233,7 +233,9 @@ export function romajiToHiragana(input, { finalize = false } = {}) {
 }
 
 export function normalizeHiraganaAnswer(str) {
-  return romajiToHiragana(str, { finalize: true });
+  const expanded = String(str || '').normalize('NFC').replace(/[āīūēō]/gi, c =>
+    ({ā:'aa',ī:'ii',ū:'uu',ē:'ei',ō:'ou'})[c.toLowerCase()]);
+  return romajiToHiragana(expanded, { finalize: true });
 }
 
 export function hasKanji(str) {

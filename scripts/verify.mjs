@@ -1,4 +1,4 @@
-import { gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
+import { remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
 import { extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -479,13 +479,9 @@ async function main() {
       assert.equal(q.options.length, 0, `Typing question ${q.id} must have 0 options`);
       assert(Array.isArray(q.acceptedReadings) && q.acceptedReadings.includes(q.correct), `Typing question ${q.id} must include correct reading`);
       assert(/^[ぁ-ゖー]+$/.test(q.correct), `Typing question ${q.id} must use hiragana answer, got ${q.correct}`);
-    } else {
-      assert.equal(new Set(q.options).size, 4, `Quiz question ${q.id} must have 4 unique options`);
-      assert(q.options.includes(q.correct), `Quiz question ${q.id} must contain correct option`);
     }
-    if (q.type === 'meaning' || q.type === 'compound_meaning') {
-      assert(!q.options.some((o) => o.toLowerCase().includes('уст.')), `Meaning distractor in ${q.id} must not be "уст."`);
-    }
+    assert.equal(q.options.length,0);
+    assert.notEqual(q.type,'isolated_reading');
     if (q.type === 'transfer_reading') {
       if (q.fromNovel) hasNovelCard = true;
       else {
@@ -591,8 +587,8 @@ async function main() {
     (q) => q.ch === '争' && (q.type === 'transfer_reading' || q.type === 'isolated_reading') && q.correct.length >= 2
   );
   assert(souReadQ, 'Expected a >=2-mora reading question for 争 in deckLater');
-  const multiMoraDist = souReadQ.options.filter((o) => o !== souReadQ.correct && o.length >= 2).length;
-  assert(multiMoraDist >= 2, `Expected >=2 multi-mora distractors for 争 (${souReadQ.correct}), got ${souReadQ.options.join(',')}`);
+  assert.equal(souReadQ.options.length,0);
+  assert(souReadQ.transferWord.includes('争'));
 
   // v12 Exact finishQuiz studyStep cycle (quizStep=0 -> next step=1)
   const step0Pass = applyKanjiSrsResult(
@@ -617,6 +613,7 @@ async function main() {
   assert.equal(deckP2Cycle.questions[0].source, 'part', 'Question 1 must lead with a current-part kanji');
 
   // v13 Romaji/Hiragana input & compound synthesis verification
+  assert.equal(normalizeHiraganaAnswer('mahōdaigaku'), 'まほうだいがく');
   assert.equal(normalizeHiraganaAnswer('kenkyuushitsu'), 'けんきゅうしつ');
   assert.equal(normalizeHiraganaAnswer('gakkyuu'), 'がっきゅう');
   assert.equal(normalizeHiraganaAnswer('rippou'), 'りっぽう');
@@ -717,12 +714,30 @@ async function main() {
   const testSettings = { quizSize: 10, testSkipJlpt: 0 };
   for (const quizSize of [6,10,16,0]) {
     const short = shortSession(deckP1, { quizSize }, new Map(), 0);
-    assert.equal(short.questions.length, quizSize || deckP1.questions.length);
+    assert(short.questions.length && (!quizSize || short.questions.length <= quizSize));
+    const targets = short.questions.filter(q => q.source !== 'compound').map(q=>q.ch);
+    assert.equal(new Set(targets).size,targets.length);
+    const surfaces = short.questions.map(q=>q.word || (q.type === 'meaning' ? q.ch : q.transferWord));
+    assert.equal(new Set(surfaces).size,surfaces.length);
     assert.deepEqual(new Set([...short.targetKanji, ...(short.deferred || [])]), new Set(deckP1.targetKanji));
     assert(short.questions.some(q => q.type === 'compound_typing'));
     assert(short.questions.every(q => q.source === 'compound' || short.targetKanji.includes(q.ch)));
   }
   const word = gradeWord({surface:'囲む', reading:'かこむ', ru:'окружать'}, 'reading', true, 1);
+  const prefs = {};
+  remember(prefs, word.surface, null, 100);
+  assert(wordQueue(new Map([['a',word]]),prefs).every(t=>t.due>=600100));
+  const partial = gradeWord(word,'reading','partial',101);
+  assert.equal(partial.skills.reading.due,3600101);
+  assert.equal(partial.skills.reading.streak,1);
+  assert.equal(gapFor({...word,status:'known',original:'囲んで',sentence:'全員で囲んでいた。'}),'全員で＿＿いた。');
+  assert.equal(gapFor({...word,sentence:'全員で囲む。'}),'');
+  record(prefs,'meaning',true,new Date(2026,1,3));
+  assert.equal(prefs.recallHistory['2026-2-3'].meaning.hits,1);
+  const t = {s:'決意',r:'けつい',d:'a'};
+  const plan = chapterPlan({paragraphs:[{t:[t,t,{...t,uncertain:true}]}]},
+    {getEntry:()=>({ru:['решимость']})},new Map(),tok=>tok.d);
+  assert.deepEqual([plan.total,plan.before,plan.after,plan.top[0].count],[2,'0.0','100.0',2]);
   const graded = gradeWord(word, 'meaning', false, 1);
   const tasks = wordQueue(new Map([['test', graded]]));
   assert.equal(tasks.length, 2);
@@ -764,9 +779,9 @@ async function main() {
       partsChecked++;
     }
   }
-  console.log('✓ v15 reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
+  console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v15') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v15 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v16') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v16 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

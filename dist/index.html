@@ -86,7 +86,18 @@
         <div id="reader-scroll" class="reader-scroll">
           <div id="reader-chapter-head" class="chapter-head"></div>
           <div id="reader-part-bar" class="part-bar hidden"></div>
+          <div class="reading-tools">
+            <label>Режим <select id="support-mode">
+              <option value="study">Учебный</option>
+              <option value="solo">Самостоятельный</option>
+              <option value="control">Контрольный</option>
+            </select></label>
+            <button class="outline-btn" id="prepare-next">Подготовка к главе</button>
+          </div>
+          <div class="reading-panel" id="preparation" hidden></div>
+          <div class="reading-panel" id="control-note" hidden></div>
           <article id="reader-content" class="reader-content" lang="ja"></article>
+          <div class="reading-panel" id="control-end" hidden></div>
           <div id="reader-part-checkpoint" class="part-checkpoint hidden"></div>
           <div id="reader-chapter-nav" class="chapter-footer-nav"></div>
         </div>
@@ -145,6 +156,7 @@
               <button class="subtab-btn" data-study-tab="kanji">Мои кандзи</button>
               <button class="subtab-btn" data-study-tab="idioms">Идиомы</button>
               <button class="subtab-btn" data-study-tab="cards">Повторение</button>
+              <button class="subtab-btn" data-study-tab="progress">Прогресс</button>
             </div>
           </div>
 
@@ -197,7 +209,7 @@
             <p class="muted-sm">После отрывка можно пройти короткий тест. Оставшиеся кандзи попадут в очередь повторений. Ошибки в сочетаниях добавляют слова в карточки.</p>
             <label class="setting-field">Размер теста до повторных попыток
               <select id="quiz-size"><option value="6">6 вопросов</option><option value="10">10 вопросов</option><option value="16">16 вопросов</option><option value="0">Все вопросы</option></select>
-            </label><p class="muted-sm">Продолжить прерванный тест можно до начала другого теста этого типа.</p>
+            </label><p class="muted-sm">Вопросы об одном слове разделены. Первую попытку учитываем отдельно. «Не знаю» сразу открывает ответ. Повтор через 10 минут для слов, «Частично» — через час.</p>
             <div class="setting-field">
               <label><input type="checkbox" id="set-reading-parts" checked /> Разбивать главы на части с тестом кандзи после каждой части</label>
             </div>

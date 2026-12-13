@@ -1008,36 +1008,6 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   font-size: 12.5px;
   color: var(--text-muted);
 }
-.quiz-options {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 8px;
-  margin-top: 14px;
-}
-.quiz-opt-btn {
-  width: 100%;
-  text-align: left;
-  padding: 13px 14px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--surface-2);
-  color: var(--text);
-  font-size: 16px;
-  font-weight: 600;
-  cursor: pointer;
-  line-height: 1.35;
-}
-.quiz-opt-btn:active:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
-.quiz-opt-btn.correct {
-  border-color: var(--daily);
-  background: rgba(52, 211, 153, 0.16);
-  color: var(--text);
-}
-.quiz-opt-btn.wrong {
-  border-color: var(--danger);
-  background: rgba(248, 113, 113, 0.16);
-  color: var(--text);
-}
 .quiz-feedback {
   margin-top: 14px;
   padding: 12px 14px;
@@ -1381,3 +1351,21 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   .subtab-btn { flex:auto; padding:8px 6px; }
   .word-card { padding:16px 12px; gap:10px; }
 }
+
+/* Independent recall and distraction-free reading */
+.reading-tools, .reading-panel { max-width:720px; margin:12px auto; }
+.reading-tools { display:flex; align-items:center; flex-wrap:wrap; gap:8px; justify-content:space-between; font-size:14px; }
+.reading-tools select { font:inherit; padding:9px; color:var(--text); background:var(--surface); border-radius:10px; border:1px solid var(--border); }
+.reading-panel { line-height:1.55; overflow-wrap:anywhere; }
+#reader-content.plain .tok { background:none; border:0; text-decoration:none; }
+#reader-content.plain .tok.marked { outline:1px dotted var(--accent); }
+.recall-stack, .quiz-body .recall-stack form { display:grid; gap:12px; min-width:0; margin:12px 0; }
+.recall-stack button, .recall-grades button, .reading-panel button { min-height:44px; }
+.recall-stack .fc-word { text-align:center; overflow-wrap:anywhere; }
+.recall-grades { display:flex; flex-wrap:wrap; gap:6px; margin:14px auto; }
+.recall-grades button { flex:1; padding:10px 6px; }
+.quiz-footer .primary-btn { width:100%; }
+.recall-row { display:flex; align-items:baseline; justify-content:space-between; gap:8px; padding:9px 0; border-bottom:1px solid var(--border); }
+.recall-row strong { text-align:right; }
+.quiz-body .quiz-compound-word, .quiz-body .quiz-transfer-word { overflow-wrap:anywhere; }
+#word-recall input { width:100%; min-width:0; }
