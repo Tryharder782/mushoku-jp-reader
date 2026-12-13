@@ -206,8 +206,8 @@
 
           <div class="card">
             <h3>Чтение по частям и закрепление кандзи</h3>
-            <p class="muted-sm">После отрывка можно пройти короткий тест. Оставшиеся кандзи попадут в очередь повторений. Ошибки в сочетаниях добавляют слова в карточки.</p>
-            <label class="setting-field">Размер теста до повторных попыток
+            <p class="muted-sm">После части проверяем все новые кандзи. Одно слово может проверить несколько чтений. При переходе вперёд без теста кандзи из оставленной части попадут в очередь.</p>
+            <label class="setting-field">Размер отдельной тренировки SRS до повторных попыток
               <select id="quiz-size"><option value="6">6 вопросов</option><option value="10">10 вопросов</option><option value="16">16 вопросов</option><option value="0">Все вопросы</option></select>
             </label><p class="muted-sm">Вопросы об одном слове разделены. Первую попытку учитываем отдельно. «Не знаю» сразу открывает ответ. Повтор через 10 минут для слов, «Частично» — через час.</p>
             <div class="setting-field">
@@ -224,9 +224,10 @@
             <div class="setting-field">
               <label>Повторений из прошлых частей и глав в тесте:</label>
               <select id="set-review-quota">
-                <option value="4">До 4 кандзи</option>
-                <option value="6" selected>До 6 кандзи (рекомендуется)</option>
-                <option value="10">До 10 кандзи</option>
+                <option value="0">Без повторений</option>
+                <option value="1">До 1 кандзи</option>
+                <option value="2">До 2 кандзи</option>
+                <option value="3" selected>До 3 кандзи</option>
               </select>
             </div>
             <div class="setting-field">

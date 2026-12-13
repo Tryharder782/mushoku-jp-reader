@@ -1311,7 +1311,7 @@ export function buildPartQuizDeck({
 }) {
   const kanjiMap = dict?.kanjiMap || {};
   const skipJlpt = Number(settings.testSkipJlpt ?? 0);
-  const reviewQuota = Number(settings.reviewQuota ?? 6);
+  const reviewQuota = Number(settings.reviewQuota ?? 3);
   const occMap = extractPartKanjiOccurrences(chapter, part, dict);
 
   // Build familiar kanji pool = whole chapter's kanji + all tracked kanjiStates
@@ -1325,7 +1325,8 @@ export function buildPartQuizDeck({
   const targetItems = [];
   for (const [ch, occ] of occMap.entries()) {
     const st = kanjiStates?.get?.(ch);
-    if (st?.status === 'known' || st?.status === 'ignore' || st?.nextReviewAt || st?.pending) continue;
+    const skippedHere = st?.pending && st.firstChapterId === chapter.id && st.firstPartStart === part.start;
+    if (st?.status === 'known' || st?.status === 'ignore' || (!skippedHere && (st?.nextReviewAt || st?.pending))) continue;
     if (!isTargetKanji(ch, kanjiMap, { skipJlpt })) continue;
     targetItems.push({ ch, occ });
   }
@@ -1440,9 +1441,12 @@ export function buildPartQuizDeck({
   let compoundTypingCount = 0;
   let synthesisCount = 0;
   const synthesisWords = [];
+  const groups = [];
 
   if (settings.enableCompoundTyping !== false && (targetItems.length > 0 || reviewItems.length > 0)) {
-    const novelCompounds = extractPartCompounds(chapter, part, dict, targetSet).slice(0, 3);
+    const allCompounds = extractPartCompounds(chapter, part, dict, targetSet);
+    for (const comp of allCompounds) groups.push(makeCompoundTypingQuestion({comp}));
+    const novelCompounds = allCompounds.slice(0,3);
     for (let idx = 0; idx < novelCompounds.length; idx++) {
       const card = makeCompoundTypingQuestion({ comp: novelCompounds[idx], origin: 'novel' });
       if (idx === 0) wave2.push(card);
@@ -1451,7 +1455,7 @@ export function buildPartQuizDeck({
     }
 
     const reviewSet = new Set(reviewItems.map((x) => x.ch));
-    const synthPool = findSynthesisCompounds({
+    const synthPool = settings.checkpointOnly ? [] : findSynthesisCompounds({
       chapter,
       part,
       dict,
@@ -1485,6 +1489,7 @@ export function buildPartQuizDeck({
     compoundTypingCount,
     synthesisCount,
     synthesisWords,
+    groups,
     allCandidateCount: targetItems.length,
     skippedRareCount: 0,
     occMap,

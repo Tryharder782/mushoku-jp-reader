@@ -83,7 +83,7 @@ export const DEFAULT_SETTINGS = {
   readingMode: 'parts', // 'parts' | 'full'
   partKanjiTarget: 11,
   testSkipJlpt: 0, // 0 = ничего не пропускать, 5 = пропускать N5, 4 = N5+N4
-  reviewQuota: 6,
+  reviewQuota: 3,
   enableCompoundTyping: true,
   quizSize: 10,
   rubySize: 55,

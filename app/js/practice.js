@@ -1,3 +1,5 @@
+import { applyKanjiSrsResult } from './study-engine.js';
+
 // A word has independent recall schedules for pronunciation and meaning.
 const DAYS = [1, 3, 7, 14, 30, 60, 120];
 
@@ -176,4 +178,145 @@ export function grammarHint(tok) {
     else if (/[っん]$/.test(s)) note = 'Основа с изменением звука перед следующим окончанием.';
   }
   return { form, note };
+}
+
+// A checkpoint prioritizes new material. The separate SRS screen keeps its size limit.
+export function checkpointSession(deck, settings, states, step) {
+  const remaining = new Set(deck.targetKanji);
+  const readings = [], meanings = [], reviews = [], deferred = [];
+  const used = new Set();
+  const groups = (deck.groups || []).filter(q =>
+    new Set(q.kanjiList).size === q.kanjiList.length &&
+    q.kanjiBreakdown.map(k=>k.reading).join('') === q.correct);
+  // Prefer words that cover multiple new characters without reusing a target.
+  for (const q of groups) {
+    const targets = q.kanjiList.filter(c => remaining.has(c));
+    if (targets.length < 2 || q.kanjiList.some(c => used.has(c))) continue;
+    readings.push({...q, targets});
+    for (const c of targets) remaining.delete(c);
+    for (const c of q.kanjiList) used.add(c);
+  }
+  const singles = deck.questions.filter(q => q.source === 'part');
+  for (const ch of remaining) {
+    const forms = singles.filter(q => q.ch === ch && q.type === 'transfer_reading');
+    const rank = q => (q.fromNovel ? 1 : 0) - 3 * Number([...q.transferWord].some(c=>used.has(c)));
+    const best = forms.sort((a,b)=>rank(b)-rank(a)).find(q =>
+      !readings.some(r => (r.word || r.transferWord) === q.transferWord));
+    if (best) {
+      readings.push({...best,targets:[ch]});
+      used.add(ch);
+    } else {
+      const meaning = singles.find(q => q.ch === ch && q.type === 'meaning');
+      if (meaning) meanings.push(meaning);
+      else if (forms.length) readings.push({...forms[0],targets:[ch]});
+      else deferred.push(ch);
+    }
+  }
+  const n = deck.targetKanji.length;
+  const count = Math.min(n, Math.max(3, Math.min(5, Math.ceil(n/3))));
+  const candidates = singles.filter(q=>q.type === 'meaning' && !meanings.includes(q));
+  for (let i=0; i<candidates.length && meanings.length<count; i++)
+    meanings.push(candidates[(i+step)%candidates.length]);
+
+  const reserved = new Set(deck.targetKanji);
+  for (const q of readings) for (const c of q.word || q.transferWord) reserved.add(c);
+  const quota = Math.min(settings.reviewQuota ?? 3, n >= 14 ? 2 : 3);
+  for (const ch of deck.reviewKanji) {
+    if (reviews.length >= quota) break;
+    const s = states.get(ch);
+    const wantMeaning = s?.retrySkill ? s.retrySkill === 'meaning' : s?.lastSkill === 'reading';
+    const options = deck.questions.filter(q => q.source === 'srs' && q.ch === ch &&
+      ![...(q.type === 'meaning' ? ch : q.transferWord)].some(c => reserved.has(c)));
+    const q = options.find(q => (q.type === 'meaning') === wantMeaning) || options[0];
+    if (!q) continue;
+    reviews.push(q);
+    for (const c of q.type === 'meaning' ? ch : q.transferWord) reserved.add(c);
+  }
+  return {...deck, questions:[...meanings,...readings,...reviews],
+    targetKanji:deck.targetKanji.filter(c => !deferred.includes(c)), deferred,
+    reviewKanji:reviews.map(q=>q.ch), meaningCount:meanings.length, readingCount:readings.length,
+    compoundTypingCount:readings.filter(q=>q.source==='compound').length, synthesisCount:0};
+}
+
+// Only localize a wrong answer if a single kana substitution has an unambiguous
+// owner. A missing or extra kana can shift every subsequent boundary.
+export function readingResults(q) {
+  if (!q.targets || q.isRetry) return [];
+  const group = q.type === 'compound_typing';
+  const parts = group ? q.kanjiBreakdown : [{ch:q.ch,reading:q.correct}];
+  let changed = -1;
+  if (group && !q.isCorrect && q.typedAnswer?.length === q.correct.length) {
+    const diff = [...q.correct].map((c,i)=>c===q.typedAnswer[i] ? -1 : i).filter(i=>i>=0);
+    if (diff.length === 1) changed = diff[0];
+  }
+  let offset = 0;
+  const results = [];
+  for (const {ch,reading} of parts) {
+    const start = offset;
+    offset += reading.length;
+    if (!q.targets.includes(ch)) continue;
+    const uncertain = group && !q.isCorrect && changed < 0;
+    const correct = q.isCorrect || (changed >= 0 && (changed < start || changed >= offset));
+    const assisted = q.alternate || (q.assistedTargets ? q.assistedTargets.includes(ch) : q.assisted);
+    results.push({ch, reading, correct, uncertain, assisted:!!assisted && correct});
+  }
+  return results;
+}
+
+// Combine observations before scheduling. A kanji can advance at most once.
+export function checkpointObservations(queue, ch) {
+  const observations = [];
+  for (const q of queue) {
+    if (q.isRetry || !q.answered) continue;
+    if (q.targets) {
+      const hit = readingResults(q).find(k => k.ch === ch);
+      if (hit) observations.push({...hit,skill:'reading',word:q.word || q.transferWord,transfer:!q.fromNovel});
+    } else if (q.source !== 'compound' && q.ch === ch) {
+      observations.push({skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
+        partial:q.partial,assisted:q.assisted && q.isCorrect,word:q.transferWord,reading:q.correct,transfer:!q.fromNovel});
+    }
+  }
+  return observations;
+}
+
+export function scheduleCheckpoint(prev, observations, context) {
+  const {now,studyStep} = context;
+  const failed = observations.find(o=>!o.correct && !o.partial && !o.uncertain);
+  const partial = observations.some(o=>o.partial);
+  const uncertain = observations.some(o=>o.uncertain);
+  const assisted = observations.some(o=>o.assisted);
+  const cleanPass = !!observations.length && !failed && !partial && !uncertain && !assisted;
+  let updated = applyKanjiSrsResult(prev,{...context,cleanPass});
+  // An ambiguous compound cannot tell us which character was forgotten.
+  if (!cleanPass && !failed) {
+    updated = {...prev,firstChapterId:updated.firstChapterId,firstPartStart:updated.firstPartStart,
+      nextReviewStep:null,nextReviewAt:now + (partial ? 3600000 : 600000),
+      lastTestedStep:studyStep,updatedAt:now,status:prev.status || 'learning'};
+  }
+  updated.pending = false;
+  updated.readings = {...prev.readings};
+  updated.retrySkill = failed?.skill || (uncertain ? 'reading' : partial ? 'meaning' :
+    observations.find(o=>o.assisted)?.skill || '');
+  for (const o of observations) {
+    if (o.assisted || o.uncertain) continue;
+    if (o.correct) updated.lastSkill = o.skill;
+    if (o.skill === 'meaning') {
+      updated.meaningStats = gradeWord({skills:{meaning:prev.meaningStats}},'meaning',
+        o.partial ? 'partial' : o.correct,now).skills.meaning;
+    } else {
+      updated.lastWord = o.word;
+      const old = updated.readings[o.reading] || {};
+      if (old.step === studyStep) continue;
+      updated.readings[o.reading] = {step:studyStep,streak:o.correct ? (old.streak || 0)+1 : 0,
+        attempts:(old.attempts || 0)+1,hits:(old.hits || 0)+Number(o.correct),
+        transferHits:(old.transferHits || 0)+Number(o.transfer && o.correct)};
+    }
+  }
+  if (uncertain || failed?.skill === 'reading') {
+    updated.lastWord = observations.find(o=>o.skill==='reading')?.word;
+    updated.retrySkill = 'reading';
+  }
+  if (cleanPass && observations.some(o=>o.skill==='meaning') && observations.some(o=>o.skill==='reading'))
+    updated.lastSkill = 'meaning'; // next time, test transfer to a different word
+  return {updated,cleanPass};
 }

@@ -1,4 +1,4 @@
-import { remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
+import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
 import { checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -726,6 +726,45 @@ async function main() {
     }
   }
 
+  const session = checkpointSession(deckP1,{quizSize:6},new Map(),0);
+  assert.deepEqual(session.deferred,[]);
+  assert.equal(session.targetKanji.length,12);
+  assert.equal(session.readingCount,6);
+  assert.equal(session.meaningCount,4);
+  assert.deepEqual(new Set(session.questions.flatMap(q=>q.targets || [])),new Set(deckP1.targetKanji));
+  const magic = session.questions.find(q=>q.word==='魔法大学');
+  assert.deepEqual(magic.targets,[...'魔法大学']);
+  const answer = {...magic,answered:true,typedAnswer:'まほうだいがく',isCorrect:true};
+  const wrong = {...answer,typedAnswer:'まほうたいがく',isCorrect:false};
+  assert.deepEqual(readingResults(wrong).map(k=>k.correct),[true,true,false,true]);
+  const vague = {...wrong,typedAnswer:'まほう'};
+  assert(readingResults(vague).every(k=>k.uncertain));
+  const initial = {ch:'学',status:'learning',lapses:1,srsBox:0};
+  const ctx17 = {studyStep:5,now:100};
+  const grade = (...queue) => scheduleCheckpoint(initial,checkpointObservations(queue,'学'),ctx17).updated;
+  assert.equal(grade(vague).lapses,1);
+  assert.equal(grade(vague).retrySkill,'reading');
+  assert.equal(grade(vague).readings['がく'],undefined);
+  assert.equal(grade(answer).readings['がく'].streak,1);
+  assert.equal(grade({...answer,assisted:true}).srsBox,0);
+  const both = grade({ch:'学',type:'meaning',answered:true,isCorrect:true},answer,{...answer,isRetry:true});
+  assert.equal(both.srsBox,1);
+  assert.equal(both.readings['がく'].attempts,1);
+  assert.equal(both.meaningStats.hits,1);
+  const split = grade({ch:'学',type:'meaning',answered:true,isCorrect:false},answer);
+  assert.equal(split.retrySkill,'meaning');
+  assert.equal(split.readings['がく'].hits,1);
+  const skipped = new Map(session.targetKanji.map(ch=>[ch,{ch,status:'learning',pending:true,
+    firstChapterId:ch218.id,firstPartStart:adaptParts[0].start,nextReviewAt:100}]));
+  const returned = buildPartQuizDeck({chapter:ch218,part:adaptParts[0],dict:store,kanjiStates:skipped,settings:{checkpointOnly:true}});
+  assert.deepEqual(returned.targetKanji,session.targetKanji);
+  for (const d of [deckP2,deck219,deckLater]) {
+    const cp = checkpointSession(d,{quizSize:6,reviewQuota:10},new Map(),3);
+    assert(cp.reviewKanji.length<=3);
+    assert.deepEqual(cp.targetKanji,d.targetKanji);
+    assert(cp.targetKanji.every(c => cp.questions.some(q=>q.targets?.includes(c) || (q.ch===c && q.type==='meaning'))));
+  }
+  console.log('✓ v17 checkpoint coverage, per-kanji grading, ambiguous answers, skips and SRS verified.');
   const testSettings = { quizSize: 10, testSkipJlpt: 0 };
   for (const quizSize of [6,10,16,0]) {
     const short = shortSession(deckP1, { quizSize }, new Map(), 0);
@@ -796,7 +835,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v16.1') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v16 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v17') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v17 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
