@@ -23,6 +23,7 @@ import {
   exportFullBackup,
   importFullBackup
 } from './db.js';
+import { gradeWord, wordQueue, sessionSize, shortSession, grammarHint } from './practice.js';
 import { DictionaryStore } from './dict.js';
 import { importBookFile } from './importer.js';
 import {
@@ -72,7 +73,29 @@ let activeQuiz = null;
 let selectedTokenEl = null;
 let inspectorStack = [];
 let studyTab = 'search';
-let flashIndex = 0;
+const statusLabel = { known:'Знаю', learning:'Учу', ignore:'Скрыто' };
+let flashTask = null;
+let checkpointDeck;
+let scrollTimer;
+const draftKey = 'mt-reader-quiz-v15';
+function getDraft(mode) {
+  try {
+    const q = JSON.parse(localStorage.getItem(draftKey + mode));
+    if (!q?.queue?.[q.idx] || q.step !== studyStep) return null;
+    if (mode === 'part') {
+      const part = currentChapterParts[currentPartIdx];
+      if (q.chapterId !== currentChapter.id || part?.start !== q.partSpan.start || part?.end !== q.partSpan.end) return null;
+    }
+    return q;
+  } catch { return null; }
+}
+function resumeQuiz(mode) {
+  const q = getDraft(mode);
+  if (!q) return false;
+  activeQuiz = q;
+  renderQuizModal();
+  return true;
+}
 let flashFlipped = false;
 
 const $ = (sel) => document.querySelector(sel);
@@ -95,6 +118,9 @@ function gradeLabel(g) {
 }
 
 function applyThemeAndTypography() {
+  document.documentElement.style.setProperty('--ruby-size', settings.rubySize + '%');
+  $('#ruby-size').value = settings.rubySize;
+  $('#quiz-size').value = sessionSize(settings);
   if (settings.theme === 'sepia') {
     settings.theme = 'oled';
     saveSettings(settings);
@@ -160,6 +186,7 @@ function isHardWordToken(tok, entry) {
 }
 
 function getWordKey(tok, entry) {
+  if (tok.g && (!entry || !entry.k?.includes(tok.s) || entry.k[0] !== tok.s)) return 'g:' + tok.g;
   if (entry?.id) return entry.id;
   if (tok.g) return `g:${tok.g}`;
   return `s:${tok.b || tok.s}`;
@@ -170,7 +197,12 @@ function shouldShowFurigana(tok, entry, wState) {
   if (!tok.r) return false;
   if (settings.furiganaMode === 'off') return false;
   if (settings.furiganaMode === 'all') return true;
+  if (tok.uncertain) return false;
+  if (settings.showRareAlways && (tok.author || isRareReading(tok))) return true;
   if (wState?.status === 'known') return false;
+  if (wState?.status === 'learning') return true;
+  if (buildRubySegments(tok.s, tok.r, dict.kanjiMap).some(seg =>
+    seg.rt && kanjiStates.get(seg.text)?.readings && (kanjiStates.get(seg.text).readings[seg.rt]?.streak || 0) < 2)) return true;
 
   const thr = Number(settings.furiganaThreshold ?? 5);
   if (thr === 0) return true;
@@ -319,6 +351,10 @@ function renderNovelHistoryHtml(history, currentWord) {
   return html;
 }
 
+function isRareReading(tok) {
+  return hasKanji(tok.s) && tok.r && alignWordReading(tok.s, tok.r, dict.kanjiMap).some(a => a.tier === 3);
+}
+
 function renderTokenContent(span, tok, entry, wState, lastReadingMap) {
   const showBase = shouldShowFurigana(tok, entry, wState);
   if (!showBase || !tok.r) {
@@ -326,11 +362,15 @@ function renderTokenContent(span, tok, entry, wState, lastReadingMap) {
     return;
   }
 
-  const smart = settings.furiganaMode === 'smart';
+  const smart = settings.furiganaMode === 'smart' &&
+    !(settings.showRareAlways && (tok.author || isRareReading(tok) || entry?.rk?.includes(0) || entry?.rr?.includes(0)));
   const segs = applyFuriganaVisibility(buildRubySegments(tok.s, tok.r, dict.kanjiMap), {
     lastReadingMap,
     dedup: smart && settings.hideRepeatedFurigana !== false,
-    isKanjiKnown: smart ? (c) => kanjiStates.get(c)?.status === 'known' : null
+    isKanjiKnown: smart && settings.autoKnownOnQuizPass && wState?.status !== 'learning' ? (c, r, text) => {
+      const st = kanjiStates.get(c);
+      return text === c && st?.status === 'known' && (st.manualKnown || st.readings?.[r]?.streak >= 2);
+    } : null
   });
   const frag = document.createDocumentFragment();
   let renderedAnyRuby = false;
@@ -429,14 +469,10 @@ function renderPartCheckpoint() {
   }
 
   const part = currentChapterParts[currentPartIdx];
-  const deck = buildPartQuizDeck({
-    chapter: currentChapter,
-    part,
-    dict,
-    kanjiStates,
-    settings,
-    studyStep
-  });
+  const deck = shortSession(buildPartQuizDeck({
+    chapter: currentChapter, part, dict, kanjiStates, settings, studyStep
+  }), settings, kanjiStates, studyStep);
+  checkpointDeck = deck;
   const totalParts = currentChapterParts.length;
   const isPassed = isPartPassed(currentChapter.id, currentPartIdx, part);
   const hasNextPart = currentPartIdx < totalParts - 1;
@@ -450,18 +486,18 @@ function renderPartCheckpoint() {
   const mixNote = (deck.compoundTypingCount || deck.synthesisCount)
     ? ` · вкл. ${deck.compoundTypingCount ? `⌨️ ${deck.compoundTypingCount} на ввод` : ''}${deck.compoundTypingCount && deck.synthesisCount ? ' и ' : ''}${deck.synthesisCount ? `🧩 ${deck.synthesisCount} синтез` : ''}`
     : '';
-  const cpSubText = targetCount > 0
-    ? `В тест пойдут <strong>ВСЕ ${targetCount}</strong> незнакомых кандзи части${reviewCount ? ` + <strong>${reviewCount}</strong> на повторение из прошлых частей/глав` : ''}${mixNote} (${deck.questions.length} вопросов, ~${Math.max(1, Math.round(deck.questions.length / 8))} мин).`
-    : (reviewCount > 0
-      ? `Все новые кандзи части уже отмечены как «Знаю»! В тесте — <strong>${reviewCount}</strong> на повторение из прошлых частей/глав${mixNote} (${deck.questions.length} вопросов).`
-      : `Все кандзи этой части уже отмечены как «Знаю»!`);
+  const pending = deck.deferred?.length || 0;
+  const cpSubText = deck.questions.length
+    ? `${targetCount} из текста · ${reviewCount} на повторение · ${deck.questions.length} в тесте${mixNote}${pending ? `. Ещё ${pending} попадут в очередь после теста.` : ''}`
+    : 'Новых заданий пока нет.';
+  const savedQuiz = getDraft('part');
 
   box.classList.remove('hidden');
   box.innerHTML = `
     <div class="cp-card">
       <div class="cp-head">
-        <div class="cp-title">Часть ${currentPartIdx + 1} из ${totalParts} прочитана</div>
-        ${isPassed ? `<span class="badge reg-daily">✓ Закреплено</span>` : `<span class="badge jlpt-3">Контроль кандзи</span>`}
+        <div class="cp-title">Часть ${currentPartIdx + 1} из ${totalParts}</div>
+        ${isPassed ? `<span class="badge reg-daily">✓ Тест пройден</span>` : `<span class="badge jlpt-3">Контроль кандзи</span>`}
       </div>
       <div class="cp-sub">${cpSubText}</div>
       ${chipList.length > 0 ? `
@@ -501,7 +537,7 @@ function renderPartCheckpoint() {
       <div class="cp-actions">
         ${deck.questions.length > 0 ? `
           <button type="button" id="btn-start-part-quiz" class="${isPassed ? 'outline-btn' : 'primary-btn'}">
-            ${isPassed ? `🔁 Пройти тест ещё раз (${targetCount + reviewCount} кандзи)` : `🎯 Закрепить все (${targetCount}${reviewCount ? ` + ${reviewCount}` : ''})`}
+            ${savedQuiz ? `Продолжить · ${savedQuiz.idx + 1}/${savedQuiz.queue.length}` : `Тест · ${deck.questions.length} вопр.`}
           </button>
         ` : ''}
         ${hasNextPart ? `
@@ -570,6 +606,8 @@ function renderPartCheckpoint() {
 }
 
 function renderChapter(chapter, options = {}) {
+  clearTimeout(scrollTimer);
+  scrollTimer = null;
   currentChapter = chapter;
   quickMarkMode = false;
   quickMarkList = null;
@@ -588,7 +626,10 @@ function renderChapter(chapter, options = {}) {
   );
   const isPartsMode = settings.readingMode !== 'full' && currentChapterParts.length > 1;
   if (isPartsMode) {
-    const requestedIdx = options.partIdx ?? scrollMap[chapter.id]?.partIdx ?? partProgressMap[chapter.id]?.lastPartIdx ?? 0;
+    const anchor = scrollMap[chapter.id]?.paraIdx;
+    const anchorIdx = currentChapterParts.findIndex(p => p.start <= anchor && anchor < p.end);
+    const requestedIdx = (options.resetScroll ? options.partIdx : undefined) ??
+      (anchorIdx >= 0 ? anchorIdx : options.partIdx ?? partProgressMap[chapter.id]?.lastPartIdx ?? 0);
     currentPartIdx = Math.max(0, Math.min(Number(requestedIdx) || 0, currentChapterParts.length - 1));
     const curChProg = partProgressMap[chapter.id] || { lastPartIdx: currentPartIdx, completed: {}, lockedParts: [] };
     curChProg.lastPartIdx = currentPartIdx;
@@ -604,6 +645,11 @@ function renderChapter(chapter, options = {}) {
   const sliceStart = activePart ? activePart.start : 0;
   const sliceEnd = activePart ? activePart.end : chapter.paragraphs.length;
 
+  if (options.resetScroll || !scrollMap[chapter.id]) {
+    const pct = Math.max(scrollMap[chapter.id]?.progressPct || 0, Math.floor(sliceStart * 100 / chapter.paragraphs.length));
+    scrollMap[chapter.id] = { paraIdx: sliceStart, progressPct: pct, partIdx: currentPartIdx };
+    saveScrollPosition(chapter.id, sliceStart, pct, currentPartIdx);
+  }
   $('#top-title').textContent = chapter.title;
   $('#top-subtitle').textContent = isPartsMode
     ? `${chapter.arcLabel || 'Книга'} · Часть ${currentPartIdx + 1}/${currentChapterParts.length}`
@@ -613,12 +659,12 @@ function renderChapter(chapter, options = {}) {
   $('#reader-chapter-head').innerHTML = `
     <div class="chapter-arc-tag">${esc(chapter.arcLabel || 'Локальная книга')}</div>
     <h1 class="chapter-h1">${esc(chapter.title)}</h1>
-    <div class="chapter-stats-row">
+    <details class="chapter-details"><summary>Статистика главы</summary><div class="chapter-stats-row">
       <span class="stat-chip">Абзацев: ${st.paragraphs || chapter.paragraphs.length}</span>
       <span class="stat-chip">Уник. кандзи: ${st.uniqueKanji || 0}</span>
       ${st.kanjiByJlpt ? `<span class="stat-chip">N3–N1: ${(st.kanjiByJlpt.N3 || 0) + (st.kanjiByJlpt.N2 || 0) + (st.kanjiByJlpt.N1 || 0)}</span>` : ''}
       <span class="stat-chip">Идиом: ${st.idioms || 0}</span>
-    </div>
+    </div></details>
   `;
 
   renderPartBar();
@@ -648,6 +694,14 @@ function renderChapter(chapter, options = {}) {
 
       const span = document.createElement('span');
       span.className = 'tok';
+      span.setAttribute('role', 'button');
+      span.tabIndex = 0;
+      span.onkeydown = event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault();
+          span.click();
+        }
+      };
       span.dataset.pIdx = String(pIdx);
       span.dataset.tIdx = String(tIdx);
       span.dataset.wKey = wKey;
@@ -836,6 +890,9 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
             </div>
           </div>
         </div>
+        ${Object.keys(kSt?.readings || {}).length ? `<div class="muted-sm">Успешные проверки подряд</div>
+          <div class="badge-row">${Object.entries(kSt.readings).map(([reading, state]) =>
+            `<span class="badge">${esc(reading)} · ${Number(state.streak)}${state.streak >= 2 ? ' ✓' : ''}</span>`).join('')}</div>` : ''}
         ${kanjiCtx.diffWarning ? `<div class="diff-alert">${kanjiCtx.diffWarning.type === 'reading' ? '⚠' : '⚡'} ${esc(kanjiCtx.diffWarning.text)}</div>` : ''}
         ${activeHtml}
         ${kanjiExamples.length && showExamplesInsideCard ? `
@@ -1229,8 +1286,9 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   });
 
   const isKanaGrammarToken = !hasKanji(tok.s) && entry && ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'].includes(entry.pos);
-  const dispKanji = isKanaGrammarToken ? tok.s : (entry?.k?.[0] || tok.b || tok.s);
-  const dispRead = isKanaGrammarToken ? '' : (entry?.r || tok.r || '');
+  const dispKanji = isKanaGrammarToken ? tok.s : (tok.b || tok.s);
+  const dispRead = isKanaGrammarToken ? '' : (tok.b ? entry?.r || '' : tok.r || gl?.reading || entry?.r || '');
+  const grammar = grammarHint(tok);
   const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
   const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
   const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
@@ -1240,7 +1298,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       <span class="insp-word-surf">${esc(dispKanji)}</span>
       ${dispRead && dispRead !== dispKanji ? `<span class="insp-word-read">${esc(dispRead)}</span>` : ''}
     </div>
-    ${tok.b && tok.b !== tok.s ? `<div class="insp-deconv">Форма в тексте: <strong>${esc(tok.s)}</strong> ← ${esc(tok.b)}${tok.rs?.length ? ` (${esc(tok.rs.join(' → '))})` : ''}</div>` : ''}
+    ${tok.uncertain ? '<div class="diff-alert">Чтение требует проверки</div>' : ''}
     <div class="badge-row">
       ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
       ${entry ? `<span class="badge">${entry.c ? 'Частое' : 'Нечастое'}</span>` : ''}
@@ -1250,7 +1308,9 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   `;
 
   // TAB 1: Meaning (Idiom + Glossary + Contextual vs General + Status)
-  let meaningHtml = '';
+  const before = para.t.slice(0, tIdx).map(t => t.s).join('');
+  let meaningHtml = `<div class="study-example" lang="ja">${esc(before)}<mark>${esc(tok.s)}</mark>${esc(paraPlain.slice(before.length + tok.s.length))}</div>`;
+  if (tok.b || grammar.note) meaningHtml += `<div class="form-note"><strong>${esc(grammar.form || (tok.b ? tok.b + ' → ' + tok.s : tok.s))}</strong><br>${esc(grammar.note || 'Форма слова в этом предложении')}</div>`;
   if (idiom) {
     const hasGaToNo = idiom.expr.includes('が') && idiomMatchObj?.surface?.includes('の');
     const regInfo = REGISTER_META[idiom.register] || REGISTER_META.idiom;
@@ -1262,7 +1322,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
         <div class="insp-idiom-read">${esc(idiom.reading || '')}${idiomMatchObj ? ` · В тексте: «${esc(idiomMatchObj.surface)}»` : ''}</div>
         ${hasGaToNo ? `<div class="muted-sm" style="margin-bottom:6px;color:var(--accent);">Грамматика: частица <strong>が</strong> заменена на <strong>の</strong> внутри определительного оборота перед существительным.</div>` : ''}
         ${idiom.literal_ru ? `<div class="insp-idiom-lit"><strong>Дословно:</strong> ${esc(idiom.literal_ru)}</div>` : ''}
-        <div class="insp-idiom-mean">${esc(idiom.meaning_ru)}</div>
+        <div class="insp-idiom-mean">${esc(idiom.meaning_ru || idiom.meaning_en || '')}</div>
         ${idiom.note_ru ? `<div class="insp-idiom-note">💡 ${esc(idiom.note_ru)}</div>` : ''}
         <div class="badge-row" style="margin-bottom:0;">
           <span class="badge reg-${esc(regInfo.color)}">${esc(regInfo.label)}</span>
@@ -1311,6 +1371,12 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
 
   const stCur = wState?.status || 'unknown';
   if (!isKanaGrammarToken) {
+    const senses = [...new Set([...(ctxAnalysis.contextGlosses || []), gl?.meaning_ru, ...(entry?.ru || []), idiom?.meaning_ru]
+      .filter(Boolean).map(formatRuGloss))].sort((a,b) => Number(/^\(см\./.test(a)) - Number(/^\(см\./.test(b)));
+    const custom = wState?.ru || senses[0] || '';
+    meaningHtml += `<label class="sense-label">Перевод для карточки
+      <input id="word-sense" list="word-senses" value="${esc(custom)}" placeholder="Свой перевод">
+      <datalist id="word-senses">${senses.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist></label>`;
     meaningHtml += buildWordMasterySectionHtml(stCur);
   }
 
@@ -1446,8 +1512,10 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
           const nextSt = btn.dataset.wordSt;
           const meta = {
             surface: dispKanji,
-            reading: dispRead,
-            ru: formatRuGloss(entry?.ru?.[0] || gl?.meaning_ru || idiom?.meaning_ru || ''),
+            reading: tok.uncertain ? '' : dispRead,
+            ru: body.querySelector('#word-sense')?.value.trim() || '',
+            sentence: paraPlain, chapterId: currentChapter.id, pIdx, original: tok.s,
+            ...(nextSt === 'learning' && stCur !== 'learning' ? { skills: {} } : {}),
             reg: regKey,
             jlpt: entry?.j || 0
           };
@@ -1673,6 +1741,7 @@ async function openChapterById(chapterId, partIdx = null) {
 
 function closeQuizModal() {
   activeQuiz = null;
+  renderPartCheckpoint();
   const modal = $('#quiz-modal');
   if (modal) {
     modal.classList.add('hidden');
@@ -1685,14 +1754,8 @@ function openPartQuiz() {
   quickMarkMode = false;
   quickMarkList = null;
   const part = currentChapterParts[currentPartIdx];
-  const deck = buildPartQuizDeck({
-    chapter: currentChapter,
-    part,
-    dict,
-    kanjiStates,
-    settings,
-    studyStep
-  });
+  if (resumeQuiz('part')) return;
+  const deck = checkpointDeck;
   if (!deck.questions.length) {
     alert('В этой части нет новых кандзи для проверки!');
     return;
@@ -1705,7 +1768,7 @@ function openPartQuiz() {
     stats[ch] = { clean: true, answered: 0, skippedAs: null, isReview: true };
   }
   activeQuiz = {
-    mode: 'part',
+    mode: 'part', deferred: deck.deferred || [],
     title: `Закрепление · Часть ${currentPartIdx + 1}/${currentChapterParts.length}`,
     chapterId: currentChapter.id,
     partIdx: currentPartIdx,
@@ -1723,13 +1786,10 @@ function openPartQuiz() {
 }
 
 function openSrsQuiz() {
-  const deck = buildSrsReviewDeck({
-    dict,
-    kanjiStates,
-    limit: Number(settings.partKanjiTarget || 11) + 3,
-    studyStep,
-    settings
-  });
+  if (resumeQuiz('srs')) return;
+  const deck = shortSession(buildSrsReviewDeck({
+    dict, kanjiStates, limit: sessionSize(settings) || 14, studyStep, settings
+  }), settings, kanjiStates, studyStep);
   if (!deck.questions.length) {
     alert('Нет кандзи к повторению прямо сейчас!');
     return;
@@ -1751,9 +1811,10 @@ function openSrsQuiz() {
 }
 
 async function finishQuiz() {
-  if (!activeQuiz) return;
+  if (!activeQuiz || activeQuiz.saving) return;
+  activeQuiz.saving = true;
+  $('#quiz-modal').querySelectorAll('button').forEach(btn => btn.disabled = true);
   const now = Date.now();
-  const autoKnown = settings.autoKnownOnQuizPass !== false;
   const quizStep = studyStep;
   const summaryResults = [];
   let cleanCount = 0;
@@ -1768,12 +1829,19 @@ async function finishQuiz() {
     const prev = kanjiStates.get(ch) || { ch, srsBox: 0, reps: 0, lapses: 0 };
     const updated = applyKanjiSrsResult(prev, {
       cleanPass,
-      autoKnown,
       studyStep: quizStep,
       chapterId: activeQuiz.chapterId || prev.firstChapterId || '',
       partStart: activeQuiz.partSpan?.start,
       now
     });
+    updated.pending = false;
+    updated.readings = { ...prev.readings };
+    for (const q of activeQuiz.queue) {
+      if (q.ch !== ch || q.isRetry || !q.answered || !q.type.endsWith('_reading')) continue;
+      const old = updated.readings[q.correct] || {};
+      if (old.step === quizStep && q.isCorrect) continue;
+      updated.readings[q.correct] = { step: quizStep, streak: q.isCorrect ? (old.streak || 0) + 1 : 0 };
+    }
     const savedRec = await setKanjiState(ch, updated.status, updated);
     if (savedRec) kanjiStates.set(ch, savedRec);
     summaryResults.push({
@@ -1784,7 +1852,29 @@ async function finishQuiz() {
     });
   }
 
+  for (const ch of activeQuiz.deferred || []) {
+    if (kanjiStates.has(ch)) continue;
+    const rec = await setKanjiState(ch, 'learning', { pending: true, firstChapterId: activeQuiz.chapterId,
+      firstPartStart: activeQuiz.partSpan.start, nextReviewStep: quizStep + 1, nextReviewAt: now });
+    kanjiStates.set(ch, rec);
+  }
+  for (const q of activeQuiz.queue) {
+    if (q.source !== 'compound' || q.isRetry || !q.answered) continue;
+    const entry = dict.lookupSurface(q.word, q.wordReading);
+    const id = entry?.id || 's:' + q.word;
+    const old = wordStates.get(id);
+    if (old?.status === 'ignore' || (q.isCorrect && old?.status !== 'learning')) continue;
+    const pIdx = q.fromNovel && currentChapter?.id === activeQuiz.chapterId
+      ? currentChapter.paragraphs.findIndex((p,i) => i >= activeQuiz.partSpan.start && i < activeQuiz.partSpan.end &&
+        p.t.some(t => t.s.includes(q.word))) : -1;
+    const example = pIdx >= 0 ? { chapterId: currentChapter.id, pIdx,
+      sentence: currentChapter.paragraphs[pIdx].t.map(t => t.s).join('') } : {};
+    const card = { surface: q.word, reading: q.wordReading, ru: q.wordMeaning || '', ...example, ...old };
+    const next = gradeWord(card, q.type === 'compound_typing' ? 'reading' : 'meaning', q.isCorrect, now);
+    wordStates.set(id, await setWordState(id, 'learning', next));
+  }
   studyStep = await incrementStudyStep();
+  try { localStorage.removeItem(draftKey + activeQuiz.mode); } catch {}
   activeQuiz.summaryResults = summaryResults;
   if (activeQuiz.mode === 'part') {
     partProgressMap = await savePartProgress(
@@ -1822,6 +1912,10 @@ function renderQuizModal() {
 
   modal.classList.remove('hidden');
 
+  if (!activeQuiz.summaryResults) {
+    activeQuiz.step = studyStep;
+    try { localStorage.setItem(draftKey + activeQuiz.mode, JSON.stringify(activeQuiz)); } catch {}
+  }
   if (activeQuiz.summaryResults) {
     const cleanItems = activeQuiz.summaryResults.filter((r) => r.outcome === 'clean');
     const retryItems = activeQuiz.summaryResults.filter((r) => r.outcome === 'learning');
@@ -1841,7 +1935,7 @@ function renderQuizModal() {
         ? Math.max(1, item.record.nextReviewStep - studyStep + 1)
         : null;
       const stepText = quizzesUntil === 1
-        ? 'повтор в след. части'
+        ? 'повтор со следующего теста'
         : (quizzesUntil ? `повтор через ${quizzesUntil} тест.` : 'в повторении');
       return `
         <div class="quiz-sum-row">
@@ -1849,7 +1943,7 @@ function renderQuizModal() {
             <span class="quiz-sum-kanji">${esc(item.ch)}</span>
             <div>
               <div class="quiz-sum-mean">${esc(mean || '—')} ${item.isReview ? '<span class="badge">повтор</span>' : ''}</div>
-              <div class="muted-sm">${item.outcome === 'clean' ? (st === 'known' ? `Фуригана скрыта · ${stepText}` : stepText) : (item.outcome === 'ignore' ? 'Скрыто как редкое' : 'В повторение в след. части')}</div>
+              <div class="muted-sm">${item.outcome === 'clean' ? (st === 'known' ? `Пройдено · ${stepText}` : stepText) : (item.outcome === 'ignore' ? 'Скрыто как редкое' : item.outcome === 'known' ? 'Отмечено вручную' : 'Добавлено в очередь')}</div>
             </div>
           </div>
           <button type="button" class="m-btn ${st === 'known' ? 'active' : ''}" data-sum-toggle="${esc(item.ch)}" data-st="${st === 'known' ? 'known' : 'learning'}" style="padding:5px 10px;">
@@ -1867,8 +1961,8 @@ function renderQuizModal() {
         </div>
         <div class="quiz-body">
           <div class="quiz-summary-hero">
-            <div class="quiz-sum-score">${cleanItems.length} / ${cleanItems.length + retryItems.length}</div>
-            <div class="quiz-sum-caption">кандзи вспомнены без контекста с 1-й попытки</div>
+            <div class="quiz-sum-score">${cleanItems.length + retryItems.length ? cleanItems.length + ' / ' + (cleanItems.length + retryItems.length) : 'Без оценки'}</div>
+            <div class="quiz-sum-caption">кандзи без ошибок с первой попытки</div>
             ${activeQuiz.compoundStats?.total > 0 ? `
               <div class="quiz-sum-substat">Сочетания и синтез: <strong>${activeQuiz.compoundStats.clean} / ${activeQuiz.compoundStats.total}</strong> с 1-й попытки</div>
             ` : ''}
@@ -2291,12 +2385,17 @@ function renderStudyView() {
     }
     const hits = dict.search(q, 35);
     let html = '';
+    const lore = dict.glossaryList.filter(g => g.surface.includes(q) ||
+      katakanaToHiragana(g.reading || '').includes(katakanaToHiragana(q)) ||
+      g.meaning_ru?.toLowerCase().includes(q.toLowerCase())).slice(0,12);
+    if (lore.length) html += '<div class="kanji-section-title">Мир романа</div>' + lore.map(g =>
+      `<button class="study-item lore-result" data-lore="${esc(g.surface)}">${esc(g.surface)} · ${esc(g.reading)}<br>${esc(g.meaning_ru)}</button>`).join('');
     if (hits.idioms.length) {
       html += `<div class="kanji-section-title">Идиомы (慣用句)</div>`;
-      html += hits.idioms.filter((idm) => idm.meaning_ru).map((idm) => `
+      html += hits.idioms.map((idm) => `
         <div class="study-item" style="border-color:var(--idiom);">
           <strong>${esc(idm.expr)}</strong> <span class="muted-sm">(${esc(idm.reading)})</span>
-          <div style="margin-top:4px;font-size:14px;">${esc(idm.meaning_ru)}</div>
+          <div style="margin-top:4px;font-size:14px;">${esc(idm.meaning_ru || idm.meaning_en)}</div>
         </div>
       `).join('');
     }
@@ -2327,6 +2426,9 @@ function renderStudyView() {
       }).join('');
     }
     resBox.innerHTML = html || `<div class="card muted-sm">Ничего не найдено по запросу «${esc(q)}».</div>`;
+    resBox.querySelectorAll('[data-lore]').forEach(el => {
+      el.onclick = () => inspectGlossaryOnly(dict.getGlossary(el.dataset.lore), { resetStack: true });
+    });
     resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
       el.onclick = () => {
         const e = dict.getEntry(el.dataset.inspectWord);
@@ -2352,15 +2454,20 @@ function renderStudyView() {
       ? items.map((x) => `
         <div class="study-item" data-inspect-word="${esc(x.id)}">
           <strong>${esc(x.surface || x.id)}</strong> <span class="muted-sm">${esc(x.reading || '')}</span>
-          <span class="badge">${esc(x.status)}</span>
+          <span class="badge">${esc(statusLabel[x.status] || x.status)}</span>
           <div style="margin-top:4px;font-size:14px;">${esc(x.ru || '')}</div>
+          ${x.sentence ? `<div class="study-example" lang="ja">${esc(x.sentence)}</div>` : ''}
+          ${Object.entries(x.skills || {}).map(([skill, s]) => `<div class="muted-sm">${skill === 'reading' ? 'Чтение' : 'Смысл'} · ${Number(s.reps)} проверок · ${Number(s.misses)} ошибок · ${new Date(s.due).toLocaleString('ru')}</div>`).join('')}
         </div>
       `).join('')
       : `<div class="card muted-sm">Пока нет сохранённых слов. Нажмите на слово в тексте и выберите «Учу» или «Знаю».</div>`;
     resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
       el.onclick = () => {
+        const saved = wordStates.get(el.dataset.inspectWord);
         const e = dict.getEntry(el.dataset.inspectWord);
         if (e) inspectDictionaryEntry(e, null, { resetStack: true });
+        else if (saved) inspectDictionaryEntry({ id: saved.id, k: [saved.surface], r: saved.reading,
+          ru: [saved.ru || ''], reg: saved.reg }, dict.getGlossary(saved.surface), { resetStack: true });
       };
     });
     return;
@@ -2374,7 +2481,7 @@ function renderStudyView() {
         return `
           <div class="study-item" data-inspect-kanji="${esc(ks.ch)}">
             <strong style="font-size:22px;color:var(--accent);">${esc(ks.ch)}</strong>
-            <span class="badge">${esc(ks.status)}</span>
+            <span class="badge">${ks.pending ? 'В очереди' : esc(statusLabel[ks.status] || ks.status)}</span>
             ${k?.j ? `<span class="badge jlpt-${k.j}">N${k.j}</span>` : ''}
             <span style="margin-left:8px;">${esc((k?.ru || k?.en || []).join(', '))}</span>
           </div>
@@ -2389,7 +2496,7 @@ function renderStudyView() {
 
   if (studyTab === 'idioms') {
     const qLow = q.toLowerCase();
-    const list = dict.idiomsDb.filter((idm) => idm.meaning_ru && (!q || idm.expr.includes(q) || (idm.reading || '').includes(q) || idm.meaning_ru.toLowerCase().includes(qLow))).slice(0, 80);
+    const list = dict.idiomsDb.filter((idm) => (!q || idm.expr.includes(q) || (idm.reading || '').includes(q) || (idm.meaning_ru || idm.meaning_en || '').toLowerCase().includes(qLow))).slice(0, 80);
     resBox.innerHTML = list.map((idm) => `
       <div class="study-item">
         <div style="display:flex;justify-content:space-between;gap:8px;">
@@ -2398,77 +2505,98 @@ function renderStudyView() {
         </div>
         <div class="muted-sm">${esc(idm.reading || '')}</div>
         ${idm.literal_ru ? `<div class="muted-sm" style="margin-top:4px;">Досл.: ${esc(idm.literal_ru)}</div>` : ''}
-        <div style="margin-top:4px;font-size:14.5px;">${esc(idm.meaning_ru)}</div>
+        <div style="margin-top:4px;font-size:14.5px;">${esc(idm.meaning_ru || idm.meaning_en)}</div>
       </div>
     `).join('');
     return;
   }
 
   if (studyTab === 'cards') {
-    const srsDeck = buildSrsReviewDeck({
-      dict,
-      kanjiStates,
-      limit: Number(settings.partKanjiTarget || 11) + 3,
-      studyStep
-    });
+    const srsDeck = buildSrsReviewDeck({ dict, kanjiStates, limit: 0, studyStep, settings });
     const learningKanjiCount = [...kanjiStates.values()].filter((k) => k.status === 'learning').length;
-    const dueKanjiCount = srsDeck.targetKanji.length;
+    const dueKanjiCount = srsDeck.totalDue;
+    const waiting = [...kanjiStates.values()].filter(k => k.status === 'learning' && k.pending).length;
 
     const srsCardHtml = `
       <div class="card" style="margin-bottom:14px;border-color:${dueKanjiCount ? 'var(--accent)' : 'var(--border)'};">
         <div class="sec-head" style="margin-bottom:6px;">
           <h3>Повторение кандзи без контекста (SRS)</h3>
-          <span class="badge ${dueKanjiCount ? 'jlpt-2' : ''}">${dueKanjiCount} к повтору</span>
+          <span class="badge ${dueKanjiCount ? 'jlpt-2' : ''}">${dueKanjiCount} в очереди</span>
         </div>
-        <p class="muted-sm">Проверка чтения в других словах и значения отдельно от сюжета. В статусе «Учу»: ${learningKanjiCount}.</p>
+        <p class="muted-sm">На повторение ${Math.max(0,dueKanjiCount - waiting)} · Отложено из текста ${waiting} · Всего учу ${learningKanjiCount}.</p>
         <div class="btn-row">
           <button type="button" id="btn-study-srs-quiz" class="${dueKanjiCount ? 'primary-btn' : 'outline-btn'}" ${dueKanjiCount ? '' : 'disabled'}>
-            🎯 Тренировать кандзи (${dueKanjiCount})
+            ${getDraft('srs') ? 'Продолжить тест' : 'Тренировать кандзи'} · ${sessionSize(settings) ? 'до ' + sessionSize(settings) + ' вопросов' : 'полный тест'}
           </button>
         </div>
       </div>
     `;
 
-    const deck = [...wordStates.values()].filter((x) => x.status === 'learning');
-    if (!deck.length) {
-      resBox.innerHTML = `${srsCardHtml}<div class="card muted-sm">Карточки слов: отмечайте слова статусом «Учу» во время чтения, чтобы повторять их здесь.</div>`;
-      $('#btn-study-srs-quiz')?.addEventListener('click', () => openSrsQuiz());
+    const queue = wordQueue(wordStates);
+    const due = queue.filter(t => t.due <= Date.now());
+    const task = due.find(t => t.card.id === flashTask?.id && t.skill === flashTask.skill) || due[0];
+    const nextAt = queue.length ? new Date(Math.min(...queue.map(t => t.due))).toLocaleString('ru') : '';
+    resBox.innerHTML = srsCardHtml;
+    $('#btn-study-srs-quiz').onclick = openSrsQuiz;
+    if (!task) {
+      resBox.insertAdjacentHTML('beforeend', `<div class="card">${nextAt ? 'Слова повторены. Следующая проверка ' + nextAt : 'Выбери «Учу» в разборе слова, чтобы начать повторение.'}
+        <button class="outline-btn" id="refresh-words">Обновить</button></div>`);
+      $('#refresh-words').onclick = renderStudyView;
       return;
     }
-    const card = deck[flashIndex % deck.length];
-    resBox.innerHTML = `
-      ${srsCardHtml}
-      <div class="kanji-section-title">Карточки слов (${deck.length})</div>
-      <div class="flashcard" id="flashcard-box">
-        <div class="muted-sm">Карточка ${(flashIndex % deck.length) + 1} из ${deck.length}</div>
-        <div class="fc-word">${esc(card.surface)}</div>
-        ${flashFlipped ? `
-          <div style="font-size:18px;color:var(--accent);">${esc(card.reading || '')}</div>
-          <div style="font-size:16px;">${esc(card.ru || '')}</div>
-        ` : `<div class="muted-sm">Нажмите, чтобы открыть чтение и перевод</div>`}
-      </div>
-      <div class="btn-row" style="justify-content:center;">
-        <button class="outline-btn" id="fc-next">Ещё раз (Дальше)</button>
-        <button class="primary-btn" id="fc-know">✓ Выучил (Знаю)</button>
-      </div>
-    `;
-    $('#btn-study-srs-quiz')?.addEventListener('click', () => openSrsQuiz());
+    const { card, skill } = task;
+    if (flashTask?.id !== card.id || flashTask?.skill !== skill) flashFlipped = false;
+    flashTask = { id: card.id, skill };
+    const isReading = skill === 'reading';
+    const profile = card.skills?.[skill];
+    const interval = [1,3,7,14,30,60,120][Math.min(profile?.streak || 0,6)];
+    resBox.insertAdjacentHTML('beforeend', `
+      <div class="kanji-section-title">Слов к повторению · ${new Set(due.map(t => t.card.id)).size}　Заданий · ${due.length}</div>
+      <button class="flashcard word-card" id="flashcard-box">
+        <span class="muted-sm">${isReading ? 'Вспомни чтение' : 'Вспомни значение'} · серия ${profile?.streak || 0}</span>
+        <span class="fc-word" lang="ja">${esc(card.surface)}</span>
+        ${card.sentence ? `<span class="study-example" lang="ja">${esc(card.sentence)}</span>` : ''}
+        ${flashFlipped ? `<strong>${esc(isReading ? card.reading : card.ru || 'Перевод не сохранён')}</strong>` : '<span class="muted-sm">Показать ответ</span>'}
+      </button>
+      <div class="btn-row word-actions">
+        ${flashFlipped ? `<button class="outline-btn" id="fc-again">Забыл · 10 мин</button>
+        <button class="primary-btn" id="fc-good">Вспомнил · ${interval} дн.</button>` : ''}
+        <button class="outline-btn" id="fc-know">✓ Выучил (Знаю)</button>
+      </div>`);
     $('#flashcard-box').onclick = () => {
       flashFlipped = !flashFlipped;
       renderStudyView();
     };
-    $('#fc-next').onclick = () => {
-      flashIndex++;
-      flashFlipped = false;
-      renderStudyView();
-    };
-    $('#fc-know').onclick = async () => {
-      const upd = await setWordState(card.id, 'known', card);
-      wordStates.set(card.id, upd);
+    const rate = async result => {
+      resBox.querySelectorAll('.word-actions button').forEach(b => b.disabled = true);
+      const next = result === 'known' ? { ...card, status:'known' } : gradeWord(card, skill, result);
+      wordStates.set(card.id, await setWordState(card.id, next.status, next));
+      flashTask = null;
       flashFlipped = false;
       refreshReaderFuriganaAndClasses();
       renderStudyView();
     };
+    if (isReading && !flashFlipped) {
+      $('#flashcard-box').insertAdjacentHTML('afterend', `<form id="recall-reading" class="recall-form">
+        <input aria-label="Чтение слова" required autocomplete="off" autocapitalize="none" placeholder="Хирагана или ромадзи">
+        <button class="primary-btn">Проверить</button></form>`);
+      $('#recall-reading').onsubmit = event => {
+        event.preventDefault();
+        const typed = normalizeHiraganaAnswer(event.target.querySelector('input').value);
+        if (!typed) return;
+        flashFlipped = true;
+        renderStudyView();
+        const ok = typed === normalizeHiraganaAnswer(card.reading);
+        $('#flashcard-box').insertAdjacentHTML('beforeend',
+          `<span>${ok ? '✓ Верно' : 'Твой ответ · ' + esc(typed) + ' · сверь со словом'}</span>`);
+        $(ok ? '#fc-good' : '#fc-again')?.focus();
+      };
+    }
+    $('#fc-know').onclick = () => rate('known');
+    if (flashFlipped) {
+      $('#fc-again').onclick = () => rate(false);
+      $('#fc-good').onclick = () => rate(true);
+    }
   }
 }
 
@@ -2486,6 +2614,16 @@ function switchView(name) {
 }
 
 function wireEvents() {
+  $('#quiz-size').onchange = e => {
+    settings.quizSize = Number(e.target.value);
+    saveSettings(settings);
+    renderPartCheckpoint();
+  };
+  $('#ruby-size').onchange = e => {
+    settings.rubySize = Number(e.target.value);
+    saveSettings(settings);
+    applyThemeAndTypography();
+  };
   // Bottom Nav & Back to Library
   $$('.nav-btn').forEach((b) => {
     b.onclick = () => switchView(b.dataset.nav);
@@ -2681,7 +2819,7 @@ function wireEvents() {
   }
 
   // Throttled scroll progress saving
-  let scrollTimer = null;
+  scrollTimer = null;
   $('#reader-scroll').addEventListener('scroll', () => {
     if (!currentChapter || scrollTimer) return;
     scrollTimer = setTimeout(() => {
@@ -2689,7 +2827,8 @@ function wireEvents() {
       const box = $('#reader-scroll');
       const rect = box.getBoundingClientRect();
       const paras = $$('#reader-content .reader-para');
-      let topIdx = 0;
+      if (!$('#view-reader').classList.contains('active')) return;
+      let topIdx = Number(paras.at(-1)?.dataset.pIdx || 0);
       for (const p of paras) {
         if (p.getBoundingClientRect().bottom > rect.top + 20) {
           topIdx = Number(p.dataset.pIdx);
@@ -2736,12 +2875,20 @@ function wireEvents() {
     st.classList.remove('hidden');
     const chapters = dict.manifest?.chapters || [];
     let done = 0;
-    for (const c of chapters) {
-      await fetch(`./data/chapters/${c.id}.json`);
-      done++;
-      st.textContent = `Кэширование для офлайна: ${done} / ${chapters.length} глав...`;
+    try {
+      const cache = await caches.open('mt-jp-books-v1');
+      for (const c of chapters) {
+        const path = `./data/chapters/${c.id}.json`;
+        const res = await fetch(path);
+        if (!res.ok || (await res.clone().json()).id !== c.id) throw Error(c.id);
+        await cache.put(path, res);
+        if (!await cache.match(path)) throw Error(c.id);
+        st.textContent = `Сохранено ${++done} из ${chapters.length} глав…`;
+      }
+      st.textContent = `✓ Сохранены все ${done} главы.`;
+    } catch (err) {
+      st.textContent = `Сохранено ${done} из ${chapters.length}. Повтори загрузку. ${err.message}`;
     }
-    st.textContent = `✓ Все ${chapters.length} глав Тома 20 сохранены для чтения без интернета!`;
   };
 
   // Study tabs & search
@@ -2848,7 +2995,12 @@ async function boot() {
   });
 
   wireEvents();
-  await openChapterById(settings.lastChapterId || 'mt-218');
+  try { await openChapterById(settings.lastChapterId || 'mt-218'); }
+  catch (err) {
+    switchView('library');
+    $('#offline-cache-status').classList.remove('hidden');
+    $('#offline-cache-status').textContent = 'Последняя глава недоступна. Открой другую главу. ' + err.message;
+  }
   $('#boot-overlay').classList.add('hidden');
 }
 

@@ -85,7 +85,8 @@ export const DEFAULT_SETTINGS = {
   testSkipJlpt: 0, // 0 = ничего не пропускать, 5 = пропускать N5, 4 = N5+N4
   reviewQuota: 6,
   enableCompoundTyping: true,
-  quizSize: 11,
+  quizSize: 10,
+  rubySize: 55,
   autoKnownOnQuizPass: true,
   llmProvider: 'gemini',
   llmKey: '',
@@ -184,7 +185,8 @@ export async function setWordState(id, status, meta = {}) {
     await txDelete('wordState', id);
     return null;
   }
-  const rec = { id, status, ...meta, updatedAt: Date.now() };
+  const prev = await txGet('wordState', id);
+  const rec = { ...prev, ...meta, id, status, updatedAt: Date.now() };
   await txPut('wordState', rec);
   return rec;
 }
@@ -205,7 +207,9 @@ export async function setKanjiState(ch, status, extra = null) {
   const now = Date.now();
   const rec = {
     ...(existing || {}),
-    ...(extra || {}),
+    ...(extra || (status === 'known'
+      ? { manualKnown:true, pending:false, nextReviewAt:now + 14 * 86400000, nextReviewStep:null }
+      : { manualKnown:false, pending:false, nextReviewAt:now, nextReviewStep:0 })),
     ch,
     status,
     updatedAt: extra?.updatedAt || now
@@ -274,7 +278,7 @@ export async function exportFullBackup() {
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    settings,
+    settings: { ...settings, llmKey: '' },
     scrollMap,
     partProgress,
     studyStep,
@@ -287,7 +291,11 @@ export async function exportFullBackup() {
 
 export async function importFullBackup(data) {
   if (!data || data.version !== 1) throw new Error('Неверный формат резервной копии');
-  if (data.settings) await saveSettings({ ...DEFAULT_SETTINGS, ...data.settings });
+  if (data.settings) {
+    const current = await loadSettings();
+    const { llmKey, llmEndpoint, llmProvider, llmModel, ...prefs } = data.settings;
+    await saveSettings({ ...current, ...prefs });
+  }
   if (data.scrollMap) await txPut('kv', data.scrollMap, 'scrollMap');
   if (data.partProgress) await txPut('kv', data.partProgress, 'partProgress');
   if (typeof data.studyStep === 'number') await txPut('kv', data.studyStep, 'studyStep');

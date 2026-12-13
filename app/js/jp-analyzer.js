@@ -132,6 +132,15 @@ export function romajiToHiragana(input, { finalize = false } = {}) {
         }
         continue;
       }
+      if (c1 === 'n' && /[aiueoy]/i.test(src[i + 2] || '')) {
+        out += 'ん';
+        i++;
+        continue;
+      }
+      if (c1 === 'n' && !finalize && i + 2 === len) {
+        out += src.slice(i);
+        break;
+      }
       if (c1 === "'" || c1 === 'n') {
         out += 'ん';
         i += 2;
@@ -693,7 +702,7 @@ export function applyFuriganaVisibility(segs, { lastReadingMap, dedup, isKanjiKn
     if (!seg.rt || !hasKanji(seg.text)) return seg;
     const prev = lastReadingMap ? lastReadingMap.get(seg.text) : undefined;
     const chars = extractKanjiChars(seg.text);
-    const known = typeof isKanjiKnown === 'function' && chars.length > 0 && chars.every((c) => isKanjiKnown(c));
+    const known = typeof isKanjiKnown === 'function' && chars.length > 0 && chars.every((c) => isKanjiKnown(c, seg.rt, seg.text));
     let show = true;
     if (known) show = false;
     else if (dedup && prev === seg.rt) show = false;
@@ -969,7 +978,7 @@ export function tokenizeParagraphOffline(text, rubySpans, dictIndex, compiledIdi
       const idMatch = idiomAt(i);
       const tok = buildCompactToken(
         bestMatch.surf,
-        bestMatch.entry?.r || '',
+        importedReading(bestMatch, text.slice(0, i)),
         bestMatch.entry,
         null,
         idMatch,
@@ -1043,6 +1052,19 @@ function findBestEntry(surface, reading, dictIndex) {
     return pickBestDictEntry(list, surface);
   }
   return null;
+}
+
+function importedReading({ surf, base, entry }, before) {
+  if (surf === '人' && /[0-9０-９]$/.test(before)) return 'にん';
+  const r = entry?.r || '';
+  if (!base || surf === base) return r;
+  const stem = base.match(/^.*[一-龯]/)?.[0];
+  if (!stem || !surf.startsWith(stem)) return '';
+  const ending = base.slice(stem.length);
+  if (!ending || !r.endsWith(ending)) return '';
+  const changed = surf.slice(stem.length);
+  if (base === '来る') return (/^(?:な|ら|さ|よ)/.test(changed) ? 'こ' : 'き') + changed;
+  return r.slice(0, -ending.length) + changed;
 }
 
 function buildCompactToken(surf, reading, entry, gl, idMatch, forcedRuby = null, base = null, reasons = null) {

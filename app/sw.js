@@ -1,10 +1,11 @@
-const CACHE_NAME = 'mt-jp-reader-v14';
+const CACHE_NAME = 'mt-jp-reader-v15';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/app.css',
   './js/app.js',
+  './js/practice.js',
   './js/context-helper.js',
   './js/db.js',
   './js/dict.js',
@@ -44,9 +45,18 @@ self.addEventListener('install', (event) => {
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
-    )
+    caches.keys().then(async keys => {
+      const books = await caches.open('mt-jp-books-v1');
+      for (const key of keys.filter(k => k.startsWith('mt-jp-reader-v') && k !== CACHE_NAME)) {
+        const old = await caches.open(key);
+        for (const req of await old.keys()) {
+          if (req.url.includes('/data/chapters/') && !await books.match(req)) {
+            await books.put(req, await old.match(req));
+          }
+        }
+        await caches.delete(key);
+      }
+    })
   );
   self.clients.claim();
 });
@@ -84,7 +94,7 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res && res.ok) {
           const clone = res.clone();
-          caches.open(CACHE_NAME).then((c) => c.put(req, clone));
+          caches.open(url.pathname.includes('/data/chapters/') ? 'mt-jp-books-v1' : CACHE_NAME).then((c) => c.put(req, clone));
         }
         return res;
       })

@@ -178,7 +178,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
 }
 .tok rt {
   font-family: var(--font-jp-sans);
-  font-size: 0.48em;
+  font-size: var(--ruby-size, 55%);
   line-height: 1;
   letter-spacing: -0.02em;
   color: var(--text-muted);
@@ -203,7 +203,7 @@ html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: 
 .hl-glossary .tok.is-glossary {
   border-bottom: 1.5px dashed var(--fantasy);
 }
-.tok.is-known rt { display: none; }
+
 
 .chapter-footer-nav {
   max-width: 720px; margin: 30px auto 0;
@@ -1357,4 +1357,27 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   margin-top: 6px;
   font-size: 12.5px;
   color: var(--learning);
+}
+
+.chapter-details summary { cursor:pointer; font-size:13px; color:var(--text-muted); padding:6px 0; }
+.study-example { font-size:17px; line-height:1.8; margin:8px 0; overflow-wrap:anywhere; }
+.study-example mark { color:var(--accent); background:var(--accent-soft); border-radius:4px; }
+.form-note { padding:10px; border-left:3px solid var(--accent); line-height:1.55; background:var(--accent-soft); margin:8px 0; }
+.sense-label { display:block; font-size:13px; margin:10px 0; }
+.sense-label input { width:100%; font-size:16px; margin-top:6px; border:1px solid var(--border); border-radius:8px; padding:10px; background:transparent; color:inherit; }
+.word-card,.lore-result { width:100%; color:inherit; cursor:pointer; }
+.word-card { height:auto; overflow-wrap:anywhere; }
+.word-actions { flex-wrap:wrap; justify-content:center; margin:10px 0; }
+@media(max-width:600px) {
+  .chapter-h1 { font-size:19px; margin:4px 0; }
+  .word-actions button { min-height:44px; flex:1 1 auto; }
+  .word-card .fc-word { font-size:32px; }
+}
+
+.recall-form { display:flex; gap:8px; margin:10px 0; }
+.recall-form input { min-width:0; flex:1; background:transparent; color:inherit; font-size:16px; padding:8px; border-radius:10px; border:1px solid var(--border); }
+@media(max-width:600px) {
+  .subtab-bar { flex-wrap:wrap; overflow:visible; }
+  .subtab-btn { flex:auto; padding:8px 6px; }
+  .word-card { padding:16px 12px; gap:10px; }
 }

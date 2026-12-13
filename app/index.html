@@ -171,6 +171,9 @@
         <div class="page-pad settings-stack">
           <div class="card">
             <h3>Умная фуригана и уровень (N4–N3)</h3>
+            <label class="setting-field">Размер фуриганы
+              <select id="ruby-size"><option value="48">48%</option><option value="55">55%</option><option value="65">65%</option><option value="75">75%</option></select>
+            </label>
             <p class="muted-sm">Настройте, над какими кандзи скрывать фуригану в режиме «Умная», чтобы тренировать чтение без перегрузки.</p>
             <div class="setting-field">
               <label>Скрывать фуригану на базовых уровнях:</label>
@@ -182,7 +185,7 @@
               </select>
             </div>
             <div class="setting-field">
-              <label><input type="checkbox" id="set-hide-repeat" checked /> Скрывать повторную фуригану (снова показывается, если чтение кандзи отличается от предыдущего). Кандзи со статусом «Знаю» — без фуриганы.</label>
+              <label><input type="checkbox" id="set-hide-repeat" checked /> Скрывать повторную фуригану (снова показывается, если чтение кандзи отличается от предыдущего). Новые чтения знакомых кандзи остаются видны.</label>
             </div>
             <div class="setting-field">
               <label><input type="checkbox" id="set-show-rare-always" checked /> Всегда показывать фуригану на редких/литературных чтениях (даже если кандзи знакомый)</label>
@@ -191,16 +194,19 @@
 
           <div class="card">
             <h3>Чтение по частям и закрепление кандзи</h3>
-            <p class="muted-sm">Делит главы на короткие части по числу новых для вас кандзи: в тест идут все 100% незнакомых кандзи части + повторение из прошлых частей и глав с похожими отвлекающими вариантами.</p>
+            <p class="muted-sm">После отрывка можно пройти короткий тест. Оставшиеся кандзи попадут в очередь повторений. Ошибки в сочетаниях добавляют слова в карточки.</p>
+            <label class="setting-field">Размер теста до повторных попыток
+              <select id="quiz-size"><option value="6">6 вопросов</option><option value="10">10 вопросов</option><option value="16">16 вопросов</option><option value="0">Все вопросы</option></select>
+            </label><p class="muted-sm">Продолжить прерванный тест можно до начала другого теста этого типа.</p>
             <div class="setting-field">
               <label><input type="checkbox" id="set-reading-parts" checked /> Разбивать главы на части с тестом кандзи после каждой части</label>
             </div>
             <div class="setting-field">
-              <label>Новых кандзи на часть (все 100% пойдут в тест):</label>
+              <label>Ориентир для разбиения главы</label>
               <select id="set-part-kanji-target">
-                <option value="8">8 кандзи (~2–3 мин тест)</option>
-                <option value="11" selected>11 кандзи (рекомендуется · ~3–4 мин)</option>
-                <option value="15">15 кандзи (~4–6 мин)</option>
+                <option value="8">8 кандзи</option>
+                <option value="11" selected>11 кандзи</option>
+                <option value="15">15 кандзи</option>
               </select>
             </div>
             <div class="setting-field">
@@ -220,7 +226,7 @@
               </select>
             </div>
             <div class="setting-field">
-              <label><input type="checkbox" id="set-auto-known" checked /> Скрывать фуригану на кандзи, пройденных с 1-й попытки (SRS)</label>
+              <label><input type="checkbox" id="set-auto-known" checked /> Скрывать освоенные чтения после двух успешных проверок</label>
             </div>
             <div class="setting-field">
               <label><input type="checkbox" id="set-compound-typing" checked /> Включать ввод чтений сочетаний хираганой и синтез новых слов</label>
@@ -254,7 +260,7 @@
 
           <div class="card">
             <h3>Резервная копия прогресса</h3>
-            <p class="muted-sm">Сохраните изученные слова, кандзи и импортированные книги в файл или перенесите на другое устройство.</p>
+            <p class="muted-sm">В копию входят прогресс, слова и книги. Ключ ИИ и диалоги не экспортируются. Импорт добавляет записи и заменяет совпадающие данные и настройки чтения.</p>
             <div class="btn-row">
               <button id="btn-export-backup" class="outline-btn">Экспорт JSON</button>
               <label class="outline-btn file-btn">

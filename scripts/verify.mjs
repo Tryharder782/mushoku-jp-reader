@@ -1,3 +1,5 @@
+import { gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
+import { extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -513,9 +515,10 @@ async function main() {
     { ch: '法', srsBox: 0, reps: 0, lapses: 0 },
     { cleanPass: true, autoKnown: true, studyStep: 1, chapterId: 'mt-218', now: 1000 }
   );
-  assert.equal(srsPass.status, 'known');
+  assert.equal(srsPass.status, 'learning');
+  assert.equal(applyKanjiSrsResult(srsPass, { cleanPass: true, studyStep: 2 }).status, 'known');
   assert.equal(srsPass.srsBox, 1);
-  assert.equal(srsPass.nextReviewStep, 2, 'First clean pass (srsBox=1) must schedule review in the very next part (step + 1)');
+  assert.equal(srsPass.nextReviewStep, 5, 'First clean pass schedules a four-step interval');
   assert.equal(srsPass.firstChapterId, 'mt-218');
 
   const reviewStatesP2 = new Map([['法', srsPass]]);
@@ -604,12 +607,13 @@ async function main() {
     chapter: ch218,
     part: adaptParts[1],
     dict: store,
-    kanjiStates: new Map([['法', step0Pass], ['魔', step0Fail]]),
+    now: 3001, kanjiStates: new Map([['法', step0Pass], ['魔', step0Fail]]),
     settings: { testSkipJlpt: 0, reviewQuota: 6 },
     studyStep: 1
   });
   assert(deckP2Cycle.reviewKanji.includes('魔'), 'Failed kanji 魔 from Part 1 (step 0) must return in Part 2 (step 1)');
-  assert(deckP2Cycle.reviewKanji.includes('法'), 'Box-1 passed kanji 法 from Part 1 (step 0) must return in Part 2 (step 1)');
+  assert(!deckP2Cycle.reviewKanji.includes('法'), 'Clean pass must not return immediately');
+  assert.equal(buildSrsReviewDeck({ dict:store, kanjiStates:new Map([['法', step0Pass]]), now:3001, studyStep:4 }).totalDue,1);
   assert.equal(deckP2Cycle.questions[0].source, 'part', 'Question 1 must lead with a current-part kanji');
 
   // v13 Romaji/Hiragana input & compound synthesis verification
@@ -710,8 +714,59 @@ async function main() {
     }
   }
 
+  const testSettings = { quizSize: 10, testSkipJlpt: 0 };
+  for (const quizSize of [6,10,16,0]) {
+    const short = shortSession(deckP1, { quizSize }, new Map(), 0);
+    assert.equal(short.questions.length, quizSize || deckP1.questions.length);
+    assert.deepEqual(new Set([...short.targetKanji, ...(short.deferred || [])]), new Set(deckP1.targetKanji));
+    assert(short.questions.some(q => q.type === 'compound_typing'));
+    assert(short.questions.every(q => q.source === 'compound' || short.targetKanji.includes(q.ch)));
+  }
+  const word = gradeWord({surface:'囲む', reading:'かこむ', ru:'окружать'}, 'reading', true, 1);
+  const graded = gradeWord(word, 'meaning', false, 1);
+  const tasks = wordQueue(new Map([['test', graded]]));
+  assert.equal(tasks.length, 2);
+  assert.equal(tasks.find(t => t.skill === 'reading').due, 86400001);
+  assert.equal(tasks.find(t => t.skill === 'meaning').due, 600001);
+  assert.equal(normalizeHiraganaAnswer('annai'), 'あんない');
+  assert.equal(store.search('kenkyuushitsu').words[0].k[0], '研究室');
+  const sample = tokenizeParagraphOffline('６人を囲んでいる', [], store, compiledIdioms, glossaryMap).t;
+  assert.equal(sample.find(t => t.s === '人').r, 'にん');
+  assert.equal(sample.at(-1).r, 'かこんでいる');
+  assert.equal(grammarHint(sample.at(-1)).form, '囲む → 囲んで → 囲んでいる');
+  const contextOf = (idx, surface) => {
+    const para = ch218.paragraphs[idx - 1];
+    const tIdx = para.t.findIndex(t => t.s === surface);
+    const tok = para.t[tIdx];
+    return analyzeWordContext({ para, tok, tIdx, entry: store.getEntry(tok.d), glossary:store.getGlossary(surface) });
+  };
+  assert.match(contextOf(21,'前').contextGlosses[0], /назад/);
+  assert.match(contextOf(32,'神子').contextGlosses[0], /дар/);
+  const q221 = JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-221.json'),'utf8'));
+  const stepDeck = buildPartQuizDeck({ chapter:q221, part:computeAdaptiveChapterParts(q221,store.kanjiMap)[22],
+    dict:store, settings:testSettings, kanjiStates:new Map() });
+  const pace = stepDeck.questions.find(q => q.word === '一歩');
+  assert.equal(pace.correct,'いっぽ');
+  assert(!pace.acceptedReadings.includes('いちほ'));
+  const waiting = new Map(Object.keys(store.kanjiMap).slice(0,20).map(ch => [ch,{ ch, status:'learning', nextReviewAt:100 }]));
+  assert.equal(buildSrsReviewDeck({dict:store, kanjiStates:waiting, limit:0, now:1}).totalDue,0);
+  assert.equal(buildSrsReviewDeck({dict:store, kanjiStates:waiting, limit:0, now:101}).totalDue,20);
+  let partsChecked = 0;
+  const readings = {一件:'いっけん', 一歩:'いっぽ', 被告人:'ひこくにん', 王都:'おうと'};
+  for (const meta of manifest.chapters) {
+    const chapter = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters', meta.id + '.json'), 'utf8'));
+    for (const para of chapter.paragraphs) for (const t of para.t) {
+      if (readings[t.s] && !t.author) assert.equal(t.r, readings[t.s]);
+    }
+    for (const part of computeAdaptiveChapterParts(chapter, store.kanjiMap)) {
+      const keys = [...extractPartKanjiOccurrences(chapter, part, store).keys()];
+      assert.deepEqual(new Set(keys.filter(k => isTargetKanji(k, store.kanjiMap))), new Set(part.allUnknownKanji), meta.id + ' part ' + part.index);
+      partsChecked++;
+    }
+  }
+  console.log('✓ v15 reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v14') && distSw.includes('./js/study-engine.js'), 'Expected v14 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v15') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v15 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

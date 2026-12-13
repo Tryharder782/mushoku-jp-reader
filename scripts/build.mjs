@@ -987,6 +987,24 @@ async function main() {
     return null;
   };
 
+  // Only normalize reviewed readings. Author ruby always takes precedence.
+  const fixedReadings = new Map(Object.entries({
+    一人:'ひとり', 二人:'ふたり', 一人で:'ひとりで', 四人:'よにん', '４人':'よにん',
+    一件:'いっけん', 一歩:'いっぽ', 一ヶ月:'いっかげつ', 被告人:'ひこくにん',
+    王都:'おうと', 人気者:'にんきもの', 数日:'すうじつ', 数日後:'すうじつご',
+    一週間:'いっしゅうかん', 一発:'いっぱつ', 一階:'いっかい', '１階':'いっかい',
+    一通:'いっつう', 一本:'いっぽん', 一晩:'ひとばん', 一戦:'いっせん', 一国:'いっこく',
+    城内:'じょうない', 総力戦:'そうりょくせん', 料理人:'りょうりにん', 一番上:'いちばんうえ',
+    乱暴者:'らんぼうもの', 正直者:'しょうじきもの', 厄介者:'やっかいもの', 邪魔者:'じゃまもの',
+    下唇:'したくちびる', 親兄弟:'おやきょうだい', 大掃除:'おおそうじ', 参考人:'さんこうにん',
+    一日中:'いちにちじゅう', 入り口:'いりぐち', 後ろ盾:'うしろだて', 臆病風:'おくびょうかぜ',
+    小枝:'こえだ', 三日:'みっか', 一点:'いってん', 一回:'いっかい', 一種:'いっしゅ',
+    籠城:'ろうじょう', 田舎者:'いなかもの', 勇猛:'ゆうもう', 魔導:'まどう', 真っ二つ:'まっぷたつ',
+    総大将:'そうだいしょう', 何千:'なんぜん', 心配性:'しんぱいしょう', 殺人鬼:'さつじんき',
+    '２０歳':'はたち', '１０日':'とおか', 今朝方:'けさがた', 炊事場:'すいじば',
+    一箇所:'いっかしょ', 運動不足:'うんどうぶそく', 物見櫓:'ものみやぐら', 配達人:'はいたつにん'
+  }));
+
   function mergeAndBuildParagraph(rawPara, kToks) {
     const text = rawPara.text;
     const idioms = detectIdioms(text, compiledIdioms);
@@ -1157,14 +1175,25 @@ async function main() {
       const tok = { s: m.surf };
       const finalRead = m.forcedRuby
         ? m.forcedRuby
-        : (m.reading || (entry ? katakanaToHiragana(entry.r) : ''));
+        : (fixedReadings.get(m.surf) || m.reading || (entry ? katakanaToHiragana(entry.r) : ''));
 
       if (finalRead && (hasKanji(m.surf) || m.forcedRuby) && finalRead !== katakanaToHiragana(m.surf)) {
         tok.r = finalRead;
       }
+      // Some potential verbs are already in dictionary form according to
+      // Kuromoji, although the linked dictionary entry is the plain verb.
+      if (!m.forcedRuby && entry?.k?.length && m.basic === m.surf && /[えけげせてねべめれ]る$/.test(m.surf)) {
+        const potential = deconjugate(m.surf).find(d => entry.k.includes(d.base));
+        if (potential && entry.pos?.startsWith('v')) m.basic = potential.base;
+      }
+      if (m.forcedRuby) tok.author = true;
+      if (tok.r && !m.forcedRuby && !fixedReadings.has(m.surf) && entry && m.basic === m.surf &&
+          ![entry.r, ...(entry.ra || [])].map(katakanaToHiragana).includes(tok.r)) tok.uncertain = true;
       if (entry) tok.d = entry.id;
       if (m.basic && m.basic !== m.surf) {
         tok.b = m.basic;
+        const match = deconjugate(m.surf).find(d => d.base === m.basic);
+        if (match) tok.rs = match.reasons;
       } else if (entry && entry.k?.length && !entry.k.includes(m.surf) && m.surf !== entry.r) {
         const deconvs = deconjugate(m.surf);
         if (deconvs.length && (entry.k.includes(deconvs[0].base) || entry.r === deconvs[0].base)) {
@@ -1343,11 +1372,11 @@ async function main() {
 
         if (needWord) {
           chSet.add(chIdx);
-          histWords[wordBase].push([chIdx, pIdx, sIdx, tok.r || '', tok.d || '']);
+          histWords[wordBase].push([chIdx, pIdx, sIdx, (tok.b && dictById.get(tok.d)?.r) || tok.r || '', tok.d || '']);
         }
         for (const kch of kList) {
           histKanjiSeenWords.get(kch).add(wordBase);
-          histKanji[kch].push([chIdx, pIdx, wordBase, tok.r || '', tok.d || '', sIdx]);
+          histKanji[kch].push([chIdx, pIdx, wordBase, (tok.b && dictById.get(tok.d)?.r) || tok.r || '', tok.d || '', sIdx, !!tok.uncertain]);
         }
       }
     }

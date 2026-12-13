@@ -175,14 +175,22 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
     }
   }
 
-  // Fallback for 2+ distinct general glosses without brace tags so user always sees contextual primary vs full range
-  if (!contextGlosses.length && generalGlosses.length >= 2 && contextLabel) {
-    contextGlosses.push(generalGlosses.shift());
+  const left = (para?.t || []).slice(0, tIdx).map(t => t.s).join('');
+  let local = glossary?.meaning_ru;
+  if (tok?.s === '前' && (tok.r === 'まえ' || entry?.r === 'まえ')) {
+    if (/(?:年|月|日|時間|分|秒|週間|週)(?:ほど|くらい|ぐらい)?$/.test(left)) local = 'назад, тому назад';
+    else if (left.endsWith('の')) local = 'перед, в присутствии';
+    else if (immNext?.s === 'に' && /[うくぐすつぬぶむる]$/.test(left)) local = 'до того как…';
+  }
+  if (local) {
+    contextLabel = glossary ? 'термин мира романа' : 'предполагаемый смысл';
+    contextGlosses.splice(0, contextGlosses.length, local);
+    generalGlosses.splice(0, generalGlosses.length, ...ruList);
   }
 
   // Compare against earlier occurrences of the same word
   let diffNote = '';
-  const curRead = katakanaToHiragana(tok?.r || entry?.r || '');
+  const curRead = katakanaToHiragana((tok?.b && entry?.r) || tok?.r || entry?.r || '');
   if (prevExactOccurrences.length) {
     const prev = prevExactOccurrences[0];
     const prevRead = katakanaToHiragana(prev.reading || '');

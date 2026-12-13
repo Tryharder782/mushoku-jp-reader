@@ -2,7 +2,7 @@ import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading, norm
 import { formatRuGloss } from './context-helper.js';
 
 const SCENE_DIVIDER_RE = /^[\s\u3000―—─\-=＝*＊・◆◇■□●○※]+$/;
-const STEP_INTERVALS = [1, 1, 3, 6, 12, 22, 40, 70];
+const STEP_INTERVALS = [1, 4, 10, 20, 40, 80, 140, 240];
 const DAY_INTERVALS = [0.25, 0.5, 1, 3, 7, 14, 30, 60];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -329,12 +329,12 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
     const toks = paragraphs[pIdx]?.t || [];
     for (const tok of toks) {
       if (tok.p) continue;
-      const surface = tok.b || tok.s || '';
+      const surface = tok.s || '';
       if (!hasKanji(surface)) continue;
 
       const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
-      const wordForm = entry?.k?.[0] || surface;
-      const wordRead = entry?.r || tok.r || '';
+      const wordForm = surface;
+      const wordRead = tok.uncertain ? '' : (tok.r || entry?.r || '');
       const aligned = (hasKanji(wordForm) && wordRead)
         ? alignWordReading(wordForm, wordRead, dict?.kanjiMap)
         : [];
@@ -820,7 +820,8 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
   // 1b. Words seen in earlier chapters of the novel
   const histArr = dict?.novelHistory?.kanji?.[ch] || [];
   for (const h of histArr) {
-    const [hChIdx, , wordBase, readStr, dictId] = h;
+    const [hChIdx, , wordBase, readStr, dictId, , uncertain] = h;
+    if (uncertain) continue;
     if (typeof currentChIdx === 'number' && hChIdx >= currentChIdx) continue;
     if (!wordBase || wordBase.length < 2 || wordBase.includes('々')) continue;
     seenNovelWords.add(wordBase);
@@ -1273,7 +1274,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
     const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
     if (targetSet.size > 0 && targetHitCount === 0) return;
 
-    const acceptedReadings = collectAcceptedReadings(word, read, dict);
+    const acceptedReadings = [read];
     const sc =
       targetHitCount * 40 +
       (wordMeaning ? 35 : 0) +
@@ -1297,6 +1298,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
     for (const tok of paragraphs[i]?.t || []) {
       const surf = tok.s || '';
       if (!hasKanji(surf)) continue;
+      if (tok.uncertain) continue;
       if (PURE_KANJI_2_4_RE.test(surf)) {
         const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
         considerWord(surf, tok.r || entry?.r || '', entry);
@@ -1351,7 +1353,7 @@ export function findSynthesisCompounds({
         }
         if (tok.b) seenWords.add(tok.b);
         for (const k of extractKanjiChars(s)) exposed.add(k);
-        if (tok.r) addAlignedKanjiReadings(s, tok.r, kanjiMap, seenReads);
+        if (tok.r && !tok.uncertain) addAlignedKanjiReadings(s, tok.r, kanjiMap, seenReads);
       }
     }
   }
@@ -1364,7 +1366,7 @@ export function findSynthesisCompounds({
         if (!Array.isArray(occ) || occ.length < 4) continue;
         if (occ[0] < chLimit || (occ[0] === chLimit && occ[1] < endPara)) {
           exposed.add(kch);
-          addAlignedKanjiReadings(occ[2], occ[3], kanjiMap, seenReads);
+          if (!occ[6]) addAlignedKanjiReadings(occ[2], occ[3], kanjiMap, seenReads);
         }
       }
     }
@@ -1669,7 +1671,7 @@ export function buildPartQuizDeck({
   const targetItems = [];
   for (const [ch, occ] of occMap.entries()) {
     const st = kanjiStates?.get?.(ch);
-    if (st?.status === 'known' || st?.status === 'ignore') continue;
+    if (st?.status === 'known' || st?.status === 'ignore' || st?.nextReviewAt || st?.pending) continue;
     if (!isTargetKanji(ch, kanjiMap, { skipJlpt })) continue;
     targetItems.push({ ch, occ });
   }
@@ -1701,19 +1703,20 @@ export function buildPartQuizDeck({
       if (st.manualKnown && (!st.nextReviewAt || now < st.nextReviewAt)) continue;
       if (!hasAppearedBeforePart(st.ch, st)) continue;
 
+      if (st.pending && !st.reps && st.firstChapterId === chapter?.id && st.firstPartStart >= partStart) continue;
       const testedRecentlySameStep = st.lastTestedStep !== undefined && st.lastTestedStep >= studyStep;
-      const stepDue = st.nextReviewStep !== undefined
+      const stepDue = st.nextReviewStep != null
         ? studyStep >= st.nextReviewStep
         : (st.reps > 0); // migrate v10 passed kanji seamlessly into review loop!
       const timeDue = Boolean(st.nextReviewAt && now >= st.nextReviewAt);
-      const isLearning = st.status === 'learning' && !testedRecentlySameStep;
+      const isLearning = st.status === 'learning' && !testedRecentlySameStep && (!st.nextReviewAt || stepDue || timeDue);
 
       if (!isLearning && !stepDue && !timeDue) continue;
 
       const crossChapter = Boolean(st.firstChapterId && chapter?.id && st.firstChapterId !== chapter.id);
       const stepOverdue = st.nextReviewStep !== undefined ? Math.max(0, studyStep - st.nextReviewStep) : 2;
       const sc =
-        (isLearning ? 120 : 40) +
+        (st.pending ? 135 : isLearning ? 120 : 40) +
         ((st.lapses || 0) * 18) +
         (crossChapter ? 45 : 0) +
         Math.min(60, stepOverdue * 12) +
@@ -1847,12 +1850,13 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   for (const st of kanjiStates?.values?.() || []) {
     if (!st?.ch || !kanjiMap[st.ch]) continue;
     if (st.status !== 'learning' && st.status !== 'known') continue;
+    if (st.manualKnown && (!st.nextReviewAt || st.nextReviewAt > now)) continue;
     const isDueTime = !st.nextReviewAt || st.nextReviewAt <= now;
-    const isDueStep = st.nextReviewStep !== undefined && studyStep >= st.nextReviewStep;
-    if (st.status === 'known' && !isDueTime && !isDueStep) continue;
+    const isDueStep = st.nextReviewStep != null && studyStep >= st.nextReviewStep;
+    if (!isDueTime && !isDueStep) continue;
 
     const sc =
-      (st.status === 'learning' ? 100 : 40) +
+      (st.pending ? 115 : st.status === 'learning' ? 100 : 40) +
       ((st.lapses || 0) * 15) +
       (isDueTime || isDueStep ? 50 : 0) -
       (st.srsBox || 0) * 5;
@@ -1914,6 +1918,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   }
 
   return {
+    totalDue: pool.length,
     targetKanji: picked.map((x) => x.ch),
     questions: interleaveWithSpacing([wave1, wave2, wave3], seed)
   };
@@ -1923,7 +1928,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
  * Dual-loop expanding SRS schedule: advances both step-count (`nextReviewStep`) for cross-part/chapter recall
  * AND wall-clock interval (`nextReviewAt`).
  */
-export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, studyStep = 0, chapterId = '', partStart = undefined, now = Date.now() }) {
+export function applyKanjiSrsResult(prevState, { cleanPass, studyStep = 0, chapterId = '', partStart = undefined, now = Date.now() }) {
   const ch = prevState?.ch;
   const firstChapterId = prevState?.firstChapterId || chapterId || '';
   const firstPartStart = prevState?.firstPartStart !== undefined
@@ -1936,7 +1941,7 @@ export function applyKanjiSrsResult(prevState, { cleanPass, autoKnown = true, st
     const dayDelta = DAY_INTERVALS[nextBox];
     return {
       ch,
-      status: autoKnown ? 'known' : (prevState?.status || 'learning'),
+      status: nextBox >= 2 ? 'known' : 'learning',
       srsBox: nextBox,
       nextReviewStep: studyStep + stepDelta,
       nextReviewAt: now + dayDelta * DAY_MS,

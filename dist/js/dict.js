@@ -1,4 +1,4 @@
-import { compileIdiomMatchers, katakanaToHiragana, hasKanji, extractKanjiChars } from './jp-analyzer.js';
+import { normalizeHiraganaAnswer, compileIdiomMatchers, katakanaToHiragana, hasKanji, extractKanjiChars } from './jp-analyzer.js';
 import { formatRuGloss } from './context-helper.js';
 
 /**
@@ -138,7 +138,7 @@ export class DictionaryStore {
     const q = (query || '').trim();
     if (!q) return { words: [], kanji: [], idioms: [] };
     const qLow = q.toLowerCase();
-    const qHira = katakanaToHiragana(q);
+    const qHira = /^[a-z'-]+$/i.test(q) ? normalizeHiraganaAnswer(q) : katakanaToHiragana(q);
     const isAsciiOrCyr = /^[\x00-\x7F\u0400-\u04FF\s-]+$/.test(q);
 
     // Kanji matches
@@ -178,7 +178,7 @@ export class DictionaryStore {
       const eHira = katakanaToHiragana(e.r);
       const kMatch = (e.k || []).some((kf) => kf === q || kf.startsWith(q));
       const rMatch = e.r === q || e.r.startsWith(q) || eHira === qHira || eHira.startsWith(qHira);
-      if ((e.k || []).includes(q) || e.r === q || eHira === qHira) {
+      if (e.ra?.some(r => katakanaToHiragana(r) === qHira) || (e.k || []).includes(q) || e.r === q || eHira === qHira) {
         exactWords.push(e);
         if (exactWords.length >= limit) break;
       } else if (kMatch || rMatch) {
@@ -365,7 +365,7 @@ export class DictionaryStore {
               where: `ранее в этой главе (абз. ${pi + 1})`,
               snippet: makeLiveSnippet(para, t.s),
               word: tb,
-              reading: t.r || this.getEntry(t.d)?.r || '',
+              reading: (t.b && this.getEntry(t.d)?.r) || t.r || this.getEntry(t.d)?.r || '',
               dictId: t.d || ''
             });
           }
