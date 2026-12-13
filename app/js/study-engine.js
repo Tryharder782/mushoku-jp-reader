@@ -887,6 +887,28 @@ function cleanCompoundGloss(entry) {
   return '';
 }
 
+// The spelling alone can represent several dictionary entries. A reading
+// of a different entry is valid, but does not establish recall of this one.
+export function checkReading(q, input, dict) {
+  const typed = normalizeHiraganaAnswer(input);
+  if (!typed) return 'wrong';
+  if (typed === normalizeHiraganaAnswer(q.correct)) return 'target';
+  const transfer = q.type === 'transfer_reading';
+  if (transfer && typed === normalizeHiraganaAnswer(q.wordReading)) return 'target';
+  const word = transfer ? q.transferWord : q.word;
+  const primary = transfer ? q.wordReading : q.correct;
+  if (q.acceptedReadings?.some(r => normalizeHiraganaAnswer(r) === typed) ||
+      collectAcceptedReadings(word, primary, dict).includes(typed)) return 'alternate';
+  return 'wrong';
+}
+
+export function readingCue(card, dict) {
+  if (collectAcceptedReadings(card.surface, card.reading, dict).length < 2) return '';
+  const gloss = (card.ru || '').replace(/^\s*\d+\)\s*/, '').split(/[;（(]/)[0].trim();
+  if (gloss && /[а-яёa-z]/i.test(gloss) && !/[ぁ-ヿ]/.test(gloss)) return gloss.slice(0,80);
+  return 'Возможны разные чтения';
+}
+
 function collectAcceptedReadings(word, primaryReading, dict) {
   const out = [];
   const seen = new Set();

@@ -1,5 +1,5 @@
 import { remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
-import { extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
+import { checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -281,6 +281,21 @@ async function main() {
   store.byId = dictById;
   store.bySurface = bySurface;
   store.kanjiMap = kanjiPayload.kanji;
+  const direction = {word:'方',correct:'ほう'};
+  assert.equal(checkReading(direction,'かた',store),'alternate');
+  assert.equal(checkReading(direction,'hou',store),'target');
+  assert.equal(checkReading(direction,'かだ',store),'wrong');
+  assert.equal(checkReading({word:'今日',correct:'きょう'},'こんにち',store),'alternate');
+  assert.equal(readingCue({surface:'方',reading:'ほう',ru:'сторона, направление; способ; (человек — かた)'},store),'сторона, направление');
+  for (const [transferWord,correct,wordReading,romaji,wrong] of [
+    ['余分','よ','よぶん','yobun','ぶん'], ['現れ','あらわ','あらわれ','araware','あらわる']
+  ]) {
+    const q = {type:'transfer_reading',transferWord,correct,wordReading,acceptedReadings:[correct]};
+    for (const ans of [correct,wordReading,romaji]) assert.equal(checkReading(q,ans,store),'target');
+    assert.equal(checkReading(q,wrong,store),'wrong');
+    assert.equal(checkReading({type:'compound_typing',word:transferWord,correct:wordReading},correct,store),'wrong');
+  }
+  console.log('✓ v16.1 alternative, full and partial readings for 方, 今日, 余分, 現れ verified.');
   store.glossaryList = glossary;
   store.glossaryMap = glossaryMap;
   store.novelHistory = novelHistory;
@@ -781,7 +796,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v16') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v16 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v16.1') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v16 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

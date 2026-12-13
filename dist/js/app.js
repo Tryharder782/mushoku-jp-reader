@@ -43,6 +43,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
+  checkReading, readingCue,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck,
@@ -2094,7 +2095,7 @@ function renderQuizModal() {
     <button id="btn-quiz-close" class="sheet-close-btn" aria-label="Закрыть">✕</button></div>
     <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
     <div class="quiz-body">
-    <div class="quiz-card"><div class="quiz-type-label">${meaning ? 'Вспомни значение' : compound ? 'Введи чтение всего слова' : 'Введи чтение выделенного кандзи'}</div>
+    <div class="quiz-card"><div class="quiz-type-label">${meaning ? 'Вспомни значение' : compound ? 'Введи чтение всего слова' : 'Введи чтение выделенного кандзи или всего слова'}</div>
     <div lang="ja" class="${compound ? 'quiz-compound-word' : meaning ? 'quiz-prompt-kanji' : 'quiz-transfer-word'}">${prompt}</div></div>
     ${!revealed ? recallControls(meaning) : `<div class="quiz-feedback ${q.isCorrect ? 'is-ok' : q.answered ? 'is-err' : ''}" aria-live="polite">
     <div class="quiz-fb-head">${label}</div>
@@ -2132,9 +2133,9 @@ function renderQuizModal() {
       q.typedAnswer = typed;
       q.unknown = result === 'unknown';
       if (typed) {
-        result = (q.acceptedReadings?.length ? q.acceptedReadings : [q.correct])
-          .some(r => normalizeHiraganaAnswer(r) === typed);
-        q.alternate = result && typed !== normalizeHiraganaAnswer(q.correct);
+        const match = checkReading(q, typed, dict);
+        result = match !== 'wrong';
+        q.alternate = match === 'alternate';
         if (q.alternate) q.assisted = true;
       }
       q.partial = result === 'partial';
@@ -2474,11 +2475,13 @@ function renderFlash() {
   const gap = skill === 'gap';
   const meaning = skill === 'meaning';
   const prompt = gap ? gapFor(card) : card.surface;
+  const cue = skill === 'reading' ? readingCue(card,dict) : '';
   const answer = (gap ? card.original || card.surface : card.surface) +
     (card.reading && (!gap || !card.original || card.original === card.surface) ? '【'+card.reading+'】' : '');
   root.insertAdjacentHTML('beforeend', `<div class="card recall-stack">
     <div class="muted-sm">${gap ? 'Восстанови пропуск · ' + esc(card.ru) : meaning ? 'Вспомни значение' : 'Введи чтение'}</div>
     <div class="${gap ? 'study-example' : 'fc-word'}" lang="ja">${esc(prompt)}</div>
+    ${cue && !task.revealed ? `<div class="muted-sm">${esc(cue)}</div>` : ''}
     ${task.revealed ? `<div aria-live="polite"><strong>${esc(answer)}</strong> · ${esc(card.ru || '')}
       ${card.sentence ? `<div class="study-example" lang="ja">${esc(card.sentence)}</div>` : ''}
       ${task.typed ? `<p>Твой ответ · ${esc(task.typed)}</p>` : ''}
@@ -2505,9 +2508,15 @@ function renderFlash() {
       reveal();
       if (typed) {
         task.typed = typed;
-        const target = gap ? card.original || card.surface : card.reading;
-        result = typed === normalizeHiraganaAnswer(target) ||
-          (gap && target === card.surface && typed === normalizeHiraganaAnswer(card.reading));
+        if (gap) {
+          const target = card.original || card.surface;
+          result = typed === normalizeHiraganaAnswer(target) ||
+            (target === card.surface && typed === normalizeHiraganaAnswer(card.reading));
+        } else {
+          const match = checkReading({word:card.surface, correct:card.reading}, typed, dict);
+          result = match !== 'wrong';
+          task.alternate = match === 'alternate';
+        }
         if (gap && !result) { renderFlash(); return; }
       }
       task.saving = true;
@@ -2515,6 +2524,14 @@ function renderFlash() {
       const old = wordStates.get(card.id);
       if (settings.preparedIds) settings.preparedIds = settings.preparedIds.filter(id => id !== card.id);
       if (!old) { flashTask = null; renderFlash(); return; }
+      if (task.alternate) {
+        // The reveal already set a cooldown. Leave both the streak and the due date intact.
+        task.saved = true;
+        task.feedback = 'Допустимое чтение этого написания. На карточке другое чтение. Без штрафа и без изменения серии.';
+        await saveSettings(settings);
+        if (flashTask === task) renderFlash();
+        return;
+      }
       const next = gradeWord(old,skill,result);
       if (gap) next.status = old.status;
       if (!task.assisted || result !== true) wordStates.set(card.id, await setWordState(card.id,next.status,next));
