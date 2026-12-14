@@ -1,5 +1,5 @@
 import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
-import { checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
+import { studyEvidence, studyCard, spokenForm, checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -273,7 +273,7 @@ async function main() {
 
   // Note 2, 5, 6 regression checks: novel-history, examples, contextual split
   const nhPath = path.join(DIST, 'data/novel-history.json.gz');
-  assert(fs.statSync(nhPath).size < 550 * 1024, `Expected novel-history.json.gz < 550 KB, got ${fs.statSync(nhPath).size}`);
+  assert(fs.statSync(nhPath).size < 700 * 1024, `Expected novel-history.json.gz < 700 KB, got ${fs.statSync(nhPath).size}`);
   const novelHistory = readGzipJson(nhPath);
 
   const store = new DictionaryStore();
@@ -660,8 +660,12 @@ async function main() {
     }
   }
   const synthCardsP1 = deckP1.questions.filter((q) => q.compoundOrigin === 'synthesis');
-  assert(synthCardsP1.some((q) => q.type === 'compound_typing'), 'Expected synthesis compound_typing card in Part 1 quiz');
-  assert(synthCardsP1.some((q) => q.type === 'compound_meaning'), 'Expected synthesis compound_meaning card in Part 1 quiz');
+  // With few exposed characters there may be no safe synthesis. Never force a rare example.
+  const strictPool = [...new Set(Object.keys(store.kanjiMap))].slice(0,1000);
+  const synthCheck = buildSrsReviewDeck({dict:store,kanjiStates:new Map(strictPool.map(ch=>[ch,{ch,status:'learning'}])),limit:25});
+  assert(synthCheck.questions.some(q=>q.compoundOrigin==='synthesis'));
+  for (const q of synthCheck.questions.filter(q=>q.compoundOrigin==='synthesis'))
+    assert(studyEvidence(q.word,q.wordReading,store)?.common);
   for (const sc of synthCardsP1) {
     assert(sc.kanjiList.every((kch) => part1KanjiExposed.has(kch)), `Synthesis word ${sc.word} must use only kanji already seen in Part 1`);
     assert(!part1Tokens.has(sc.word), `Synthesis word ${sc.word} must not have appeared literally in Part 1`);
@@ -814,12 +818,37 @@ async function main() {
   const q221 = JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-221.json'),'utf8'));
   const stepDeck = buildPartQuizDeck({ chapter:q221, part:computeAdaptiveChapterParts(q221,store.kanjiMap)[22],
     dict:store, settings:testSettings, kanjiStates:new Map() });
-  const pace = stepDeck.questions.find(q => q.word === '一歩');
+  const pace = stepDeck.groups.find(q => q.word === '一歩');
   assert.equal(pace.correct,'いっぽ');
   assert(!pace.acceptedReadings.includes('いちほ'));
-  const waiting = new Map(Object.keys(store.kanjiMap).slice(0,20).map(ch => [ch,{ ch, status:'learning', nextReviewAt:100 }]));
+  assert.equal(studyEvidence('上棟式','じょうとうしき',store),null);
+  assert.equal(studyCard({surface:'上棟式',reading:'じょうとうしき'},store),null);
+  assert(studyEvidence('研究棟','けんきゅうとう',store)?.row);
+  assert(!studyEvidence('研究棟','けんきゅうむね',store));
+  assert(studyEvidence('囲んでいる','かこんでいる',store)?.row);
+  assert(!studyEvidence('一歩','いちほ',store));
+  assert(studyEvidence('教室','きょうしつ',store)?.common);
+  const waiting = new Map(Object.keys(store.novelHistory.kanji).slice(0,20).map(ch => [ch,{ ch, status:'learning', nextReviewAt:100 }]));
   assert.equal(buildSrsReviewDeck({dict:store, kanjiStates:waiting, limit:0, now:1}).totalDue,0);
   assert.equal(buildSrsReviewDeck({dict:store, kanjiStates:waiting, limit:0, now:101}).totalDue,20);
+  const pairKeys = new Set(novelHistory.studyPairs.map(([w,r])=>w+'|'+r));
+  for (const ch of Object.keys(novelHistory.kanji)) {
+    const forms = collectKanjiWordForms(ch,null,store,999);
+    for (const f of forms.outsideForms) {
+      const e = store.getEntry(f.id);
+      assert(e.spokenCandidate && e.j>=3 && f.tier===1 && e.k[0]===f.surface && e.r===f.wordReading);
+      assert(!['literary','archaic'].includes(e.reg));
+    }
+    for (const f of forms.novelForms) assert(pairKeys.has(f.surface+'|'+f.wordReading));
+  }
+  assert(!studyEvidence('依然','いぜん',store));
+  assert(studyEvidence('依然として','いぜんとして',store)?.row);
+  const glasses = buildSrsReviewDeck({dict:store,kanjiStates:new Map([['鏡',{ch:'鏡',status:'learning'}]])});
+  const whole = glasses.questions.find(q=>q.wholeOnly);
+  assert(whole && whole.transferWord==='眼鏡' && whole.correct==='めがね');
+  const result = scheduleCheckpoint({ch:'鏡'},checkpointObservations([{...whole,answered:true,isCorrect:true}],'鏡'),ctx17);
+  assert(!result.updated.readings['めがね']);
+  console.log('✓ v18 checked external forms and exact text readings against the study index.');
   let partsChecked = 0;
   const readings = {一件:'いっけん', 一歩:'いっぽ', 被告人:'ひこくにん', 王都:'おうと'};
   for (const meta of manifest.chapters) {
@@ -835,7 +864,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v17') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v17 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v18') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v18 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

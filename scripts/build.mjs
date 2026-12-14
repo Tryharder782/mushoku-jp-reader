@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import kuromoji from 'kuromoji';
+import { analyzeWordContext, formatRuGloss } from '../app/js/context-helper.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
   KANJI_RE,
@@ -524,6 +525,15 @@ async function main() {
     if (!ruGlosses.length && enGlosses.length) entry.en = enGlosses;
     if (jlpt) entry.j = jlpt;
     if (isCommon || ov) entry.c = 1;
+    // Commonness belongs to a specific spelling and reading, not the entire entry.
+    const k0 = w.kanji?.find(k=>k.text===entry.k[0]);
+    const r0 = w.kana?.find(r=>r.text===entry.r);
+    const unrestricted = (xs,x) => !xs?.length || xs.includes('*') || xs.includes(x);
+    if (k0?.common && r0?.common && jlpt >= 3 && ['daily','colloquial'].includes(reg) &&
+        !hasRareK && !hasRareR && !primaryField.length && !w.sense[0]?.dialect?.length &&
+        !primaryMisc.some(t=>['arch','obs','rare','lit','poet','form','dated','uk','obsc','vulg','derog'].includes(t)) &&
+        unrestricted(r0.appliesToKanji,k0.text) && unrestricted(w.sense[0]?.appliesToKanji,k0.text) &&
+        unrestricted(w.sense[0]?.appliesToKana,r0.text)) entry.spokenCandidate = 1;
 
     dictEntries.push(entry);
 
@@ -1329,6 +1339,7 @@ async function main() {
     return idx;
   };
 
+  const studyPairs = new Map();
   const histWords = {};
   const histKanji = {};
   const histWordSeenCh = new Map();
@@ -1342,6 +1353,18 @@ async function main() {
       const toks = chBuilt.paragraphs[pIdx].t || [];
       for (const tok of toks) {
         if (tok.p) continue;
+        const entry = dictById.get(tok.d);
+        const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
+        if (!tok.uncertain && reading && hasKanji(tok.s)) {
+          const key = tok.s + '|' + reading;
+          if (!studyPairs.has(key)) {
+            const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
+            const sense = ctx.contextGlosses[0] || '';
+            const at = toks.indexOf(tok);
+            const phrase = tok.s.length === 1 ? toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('') : '';
+            studyPairs.set(key,[tok.s,reading,tok.d || '',chIdx,pIdx,formatRuGloss(sense),phrase]);
+          }
+        }
         const wordBase = tok.b || tok.s;
         if (!hasKanji(wordBase)) continue;
 
@@ -1382,6 +1405,7 @@ async function main() {
     }
   }
   const novelHistory = {
+    studyPairs:[...studyPairs.values()],
     chapters: manifestChapters.map((c) => ({ id: c.id, ep: c.ep, title: c.title })),
     snippets,
     words: histWords,

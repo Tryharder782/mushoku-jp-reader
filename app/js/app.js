@@ -43,7 +43,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
-  checkReading, readingCue,
+  checkReading, readingCue, studyCard,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck
@@ -77,7 +77,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v16';
+const draftKey = 'mt-reader-quiz-v18';
 function getDraft(mode) {
   try {
     const q = JSON.parse(localStorage.getItem(draftKey + mode));
@@ -1529,8 +1529,9 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
         btn.onclick = async () => {
           const nextSt = btn.dataset.wordSt;
           const meta = {
-            surface: dispKanji,
-            reading: tok.uncertain ? '' : dispRead,
+            surface: tok.b && tok.r ? tok.s : dispKanji,
+            reading: tok.uncertain ? '' : (tok.r || dispRead),
+            customSense: body.querySelector('#word-sense')?.value !== body.querySelector('#word-sense')?.defaultValue || !!wState?.customSense,
             ru: body.querySelector('#word-sense')?.value.trim() || '',
             sentence: paraPlain, chapterId: currentChapter.id, pIdx, original: tok.s,
             ...(nextSt === 'learning' && stCur !== 'learning' ? { skills: {} } : {}),
@@ -1869,7 +1870,7 @@ async function finishQuiz() {
   }
   for (const q of activeQuiz.queue) {
     if (q.isRetry || !q.answered) continue;
-    const skill = q.type === 'compound_typing' ? 'reading' : q.type === 'compound_meaning' ? 'meaning' :
+    const skill = (q.type === 'compound_typing' || q.wholeOnly) ? 'reading' : q.type === 'compound_meaning' ? 'meaning' :
       q.type === 'meaning' ? 'kanjiMeaning' : q.fromNovel ? 'kanjiReading' : 'transfer';
     record(settings, q.assisted ? 'assisted' : skill, q.partial ? 'partial' : q.isCorrect);
     if (q.source !== 'compound' || (q.assisted && q.isCorrect)) continue;
@@ -1979,8 +1980,8 @@ function renderQuizModal() {
     const nextChapterMeta = isPartMode && !hasNextPart && chIdx >= 0 && chIdx < allChapters.length - 1 ? allChapters[chIdx + 1] : null;
 
     const renderSummaryRow = (item) => {
-      const k = dict.getKanji(item.ch);
-      const mean = (k?.ru?.[0] || '').split(/[,;]/)[0];
+      const tested = activeQuiz.queue.find(q=>q.targets?.includes(item.ch) || q.ch===item.ch);
+      const mean = tested?.word || tested?.transferWord || '';
       const st = kanjiStates.get(item.ch)?.status || 'learning';
       const quizzesUntil = item.record?.nextReviewStep !== undefined
         ? Math.max(1, item.record.nextReviewStep - studyStep + 1)
@@ -2066,16 +2067,16 @@ function renderQuizModal() {
   const pct = Math.round(((activeQuiz.idx + (q.answered ? 1 : 0)) / Math.max(1, totalQ)) * 100);
   const compound = q.source === 'compound';
   const meaning = q.type.endsWith('meaning');
-  const word = q.word || (meaning ? q.ch : q.transferWord);
+  const word = q.word || q.transferWord || q.ch;
   const revealed = q.answered || q.revealed;
-  const prompt = compound ? esc(word) : meaning ? esc(q.ch) : renderHighlightedTransferWord(word, q.ch);
+  const prompt = compound || meaning || q.wholeOnly ? esc(word) : renderHighlightedTransferWord(word, q.ch);
   const evidence = q.answered ? readingResults(q) : [];
   const feedback = compound ? (q.kanjiBreakdown || []).map(k => {
     const result = evidence.find(r=>r.ch === k.ch);
     const marker = !result ? '' : result.uncertain ? 'Проверим отдельно · ' :
       result.assisted ? 'Без оценки · ' : result.correct ? '✓ ' : 'Повторить · ';
-    return `<div class="quiz-fb-line">${marker}${esc(k.ch)} · ${esc(k.reading)} · ${esc(k.meaning)}</div>`;
-  }).join('') : meaning ? '' : `<div class="quiz-fb-line">${esc(q.ch)} · ${esc(q.kanjiMeaning)}</div>`;
+    return `<div class="quiz-fb-line">${marker}${esc(k.ch)} · ${esc(k.reading)}</div>`;
+  }).join('') : '';
   const label = !q.answered ? 'Сверь со своим ответом' : q.alternate ? 'Допустимый вариант. Ниже — целевое чтение'
     : q.assisted && q.isCorrect ? 'Закрепление · без повышения уровня'
     : q.isCorrect ? 'Верно' : q.partial ? 'Частично' : q.unknown ? 'Разберём' : 'Пока не получилось';
@@ -2087,8 +2088,9 @@ function renderQuizModal() {
     <button id="btn-quiz-close" class="sheet-close-btn" aria-label="Закрыть">✕</button></div>
     <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
     <div class="quiz-body">
-    <div class="quiz-card"><div class="quiz-type-label">${meaning ? 'Вспомни значение' : compound ? 'Введи чтение всего слова' : 'Введи чтение выделенного кандзи или всего слова'}</div>
-    <div lang="ja" class="${compound ? 'quiz-compound-word' : meaning ? 'quiz-prompt-kanji' : 'quiz-transfer-word'}">${prompt}</div></div>
+    <div class="quiz-card"><div class="quiz-type-label">${meaning ? 'Вспомни значение всего слова' : (compound || q.wholeOnly) ? 'Введи чтение всего слова' : 'Введи чтение выделенного кандзи или всего слова'}</div>
+    ${q.phrase ? `<div class="study-example" lang="ja">${esc(q.phrase)}</div>` : ''}
+    <div lang="ja" class="${compound || meaning || q.wholeOnly ? 'quiz-compound-word' : 'quiz-transfer-word'}">${prompt}</div></div>
     ${!revealed ? recallControls(meaning) : `<div class="quiz-feedback ${q.isCorrect ? 'is-ok' : q.answered ? 'is-err' : ''}" aria-live="polite">
     <div class="quiz-fb-head">${label}</div>
     ${q.typedAnswer ? `<div>Твой ответ · ${esc(q.typedAnswer)}</div>` : ''}
@@ -2421,7 +2423,7 @@ function renderStudyView() {
     const srsCardHtml = `
       <div class="card" style="margin-bottom:14px;border-color:${dueKanjiCount ? 'var(--accent)' : 'var(--border)'};">
         <div class="sec-head" style="margin-bottom:6px;">
-          <h3>Кандзи · чтения в словах и значения</h3>
+          <h3>Кандзи · чтения и смысл слов</h3>
           <span class="badge ${dueKanjiCount ? 'jlpt-2' : ''}">${dueKanjiCount} в очереди</span>
         </div>
         <p class="muted-sm">На повторение ${Math.max(0,dueKanjiCount - waiting)} · Отложено из текста ${waiting} · Всего учу ${learningKanjiCount}.</p>
@@ -2443,9 +2445,11 @@ function renderFlash() {
   const root = $('#word-recall');
   if (!root) return;
   const now = Date.now();
-  const queue = gapMode ? [...wordStates.values()].filter(c => c.status !== 'ignore' && gapFor(c))
+  const eligible = [...wordStates.values()].map(card=>studyCard(card,dict)).filter(Boolean);
+  const paused = [...wordStates.values()].filter(c=>c.status==='learning').length - eligible.filter(c=>c.status==='learning').length;
+  const queue = gapMode ? eligible.filter(c => c.status !== 'ignore' && gapFor(c))
     .map(card => ({card, skill:'gap', due:Math.max(card.skills?.gap?.due || 0, blockedUntil(settings,card.surface))}))
-    .sort((a,b) => a.due-b.due) : wordQueue(wordStates,settings);
+    .sort((a,b) => a.due-b.due) : wordQueue(eligible,settings);
   const due = queue.filter(t => t.due <= now);
   const priority = new Set(settings.preparedIds || []);
   due.sort((a,b) => Number(priority.has(b.card.id))-Number(priority.has(a.card.id)));
@@ -2453,6 +2457,7 @@ function renderFlash() {
   const task = flashTask;
   root.innerHTML = `<div class="sec-head"><h3>${gapMode ? 'Пропуски' : 'Слова'} · ${due.length}</h3>
     <button id="toggle-gap" class="outline-btn">${gapMode ? 'К словам' : 'Пропуски в тексте'}</button></div>`;
+  if (paused) root.insertAdjacentHTML('beforeend', '<div class="muted-sm">Вне автоповтора · '+paused+'. Карточки сохранены в «Мои слова». Нет подтверждения для этой формы и чтения.</div>');
   $('#toggle-gap').onclick = () => { gapMode = !gapMode; flashTask = null; renderFlash(); };
   if (!task) {
     const nextAt = queue.length ? new Date(Math.min(...queue.map(t => t.due))).toLocaleString('ru') : '';
@@ -2636,7 +2641,7 @@ async function showPlan() {
 function renderProgress(root) {
   const history = settings.recallHistory || {};
   const labels = {reading:'Чтения слов', meaning:'Значения слов', kanjiReading:'Кандзи в тексте',
-    transfer:'Кандзи в других словах', kanjiMeaning:'Значения кандзи', gap:'Пропуски'};
+    transfer:'Кандзи в других словах', kanjiMeaning:'Смысл слов с кандзи', gap:'Пропуски'};
   const now = new Date();
   const today = [now.getFullYear(),now.getMonth()+1,now.getDate()].join('-');
   const report = days => {

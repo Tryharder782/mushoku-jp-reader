@@ -526,6 +526,62 @@ export function getVisuallySimilarKanji(targetCh, kanjiMap, limit = 45) {
   return scored.slice(0, limit);
 }
 
+// Automatic practice uses positive evidence. A dictionary lookup is not evidence
+// that a particular reading occurs in this book.
+const pairIndexes = new WeakMap();
+function studyIndex(dict) {
+  const rows = dict?.novelHistory?.studyPairs;
+  if (!rows) return null;
+  if (pairIndexes.has(rows)) return pairIndexes.get(rows);
+  const pairs = new Map(), byChar = new Map();
+  for (const [word,reading,id,chapter,p,sense,phrase] of rows) {
+    const row = {word,reading,id,chapter,p,sense,phrase};
+    pairs.set(word+'|'+reading,row);
+    for (const ch of new Set(extractKanjiChars(word))) {
+      if (!byChar.has(ch)) byChar.set(ch,[]);
+      byChar.get(ch).push(row);
+    }
+  }
+  const index = {pairs,byChar};
+  pairIndexes.set(rows,index);
+  return index;
+}
+
+export function spokenForm(e,word,reading,dict) {
+  if (!e?.spokenCandidate || !word || !reading || e.k[0] !== word ||
+      katakanaToHiragana(e.r) !== katakanaToHiragana(reading) ||
+      !['daily','colloquial'].includes(e.reg) || e.rk?.includes(0) || e.rr?.includes(0)) return false;
+  const al = alignWordReading(word,reading,dict.kanjiMap);
+  return al.length === extractKanjiChars(word).length && al.every(a =>
+    a.matched && a.baseReading && a.tier === 1 && a.type !== 'составное');
+}
+
+function briefSense(s) {
+  if (!s || /(?:устар|архаич|книжн|кн\.|поэт|редк\.|истор|воен|диал|спец|см\.)/i.test(s)) return '';
+  const clean = formatRuGloss(s).replace(/^\d+\)\s*/, '').split(/[;；]|\s+\d+\)/)[0].trim();
+  return /[а-яё]/i.test(clean) && !/[ぁ-ヿ]/.test(clean) ? clean : '';
+}
+
+export function studyEvidence(word,reading,dict) {
+  if (!word || !reading) return null;
+  const r = katakanaToHiragana(reading);
+  const row = studyIndex(dict)?.pairs.get(word+'|'+r);
+  const everyday = getDictEntriesByWord(word,dict).find(e => spokenForm(e,word,r,dict));
+  if (!row && !everyday) return null;
+  const e = (row?.id && dict.getEntry(row.id)) || everyday;
+  const gloss = briefSense(row?.sense) || (e && (e===everyday || e.ru?.length===1 || String(e.id).startsWith('ov-'))
+    ? briefSense(e.ru?.[0]) : '');
+  return {row,gloss,common:!!everyday};
+}
+
+export function studyCard(card,dict) {
+  if (!hasKanji(card.surface || '')) return card;
+  const evidence = studyEvidence(card.surface,card.reading,dict);
+  if (!evidence) return null;
+  return {...card,ru:card.customSense && card.sentence?.includes(card.original || card.surface) && evidence.row ?
+    card.ru : evidence.gloss};
+}
+
 export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
   const kanjiMap = dict?.kanjiMap || {};
   if (!dict?.kanjiToEntries?.size && dict?.entries?.length && typeof dict.buildKanjiIndex === 'function') {
@@ -541,21 +597,17 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     if (seenSurf.has(nf.surface)) continue;
     seenSurf.add(nf.surface);
     seenNovelWords.add(nf.surface);
-    novelForms.push({ ...nf });
+    const ev = studyEvidence(nf.surface,nf.wordReading,dict);
+    if (ev) novelForms.push({...nf,meaningRu:ev.gloss});
   }
 
   // 1b. Words seen in earlier chapters of the novel
-  const histArr = dict?.novelHistory?.kanji?.[ch] || [];
-  for (const h of histArr) {
-    const [hChIdx, , wordBase, readStr, dictId, , uncertain] = h;
-    if (uncertain) continue;
-    if (typeof currentChIdx === 'number' && hChIdx >= currentChIdx) continue;
-    if (!wordBase || wordBase.length < 2 || wordBase.includes('々')) continue;
+  const histArr = studyIndex(dict)?.byChar.get(ch) || [];
+  for (const {chapter,word:wordBase,reading:r,id:dictId} of histArr) {
+    if (chapter >= currentChIdx || wordBase.length < 2 || wordBase.includes('々')) continue;
     seenNovelWords.add(wordBase);
     if (seenSurf.has(wordBase)) continue;
-    const e = dictId ? dict.getEntry?.(dictId) : null;
-    const r = readStr || e?.r || '';
-    if (!r) continue;
+    const e = dictId ? dict.getEntry(dictId) : null;
     const al = alignWordReading(wordBase, r, kanjiMap);
     if (al.length !== extractKanjiChars(wordBase).length) continue;
     const hit = al.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
@@ -567,7 +619,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
       id: e?.id || '',
       surface: wordBase,
       wordReading: r,
-      meaningRu: e?.ru?.[0] ? formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 72) : '',
+      meaningRu: studyEvidence(wordBase,r,dict)?.gloss || '',
       targetReading: mh,
       baseReading: katakanaToHiragana(hit.baseReading || mh),
       readingType: hit.type || '',
@@ -591,7 +643,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
   for (const e of pool) {
     if (!e?.ru?.length || e.reg === 'archaic') continue;
     const surf = e.k?.[0];
-    if (!surf || seenSurf.has(surf) || seenNovelWords.has(surf)) continue;
+    if (!surf || seenSurf.has(surf) || seenNovelWords.has(surf) || !spokenForm(e,surf,e.r,dict)) continue;
     const chars = [...surf];
     if (chars.length < 2 || chars.length > 4 || surf.includes('々')) continue;
 
@@ -605,11 +657,9 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     if (rTier >= 3) continue;
     if (rTier === 2 && !((e.j >= 3) || (e.j >= 1 && hit.type === 'кунъёми'))) continue;
 
-    const inVol20 = Boolean(dict?.novelHistory?.words?.[surf]?.length);
-    const isEveryday = Boolean((e.j >= 1 || inVol20) && e.reg !== 'literary' && e.reg !== 'archaic');
-
+    const isEveryday = true;
     seenSurf.add(surf);
-    const jlptScore = e.j >= 4 ? 65 : (e.j === 3 ? 52 : (e.j === 2 ? 34 : (e.j === 1 ? 18 : (inVol20 ? 28 : -50))));
+    const jlptScore = e.j >= 4 ? 65 : (e.j === 3 ? 52 : (e.j === 2 ? 34 : (e.j === 1 ? 18 : -50)));
     const sc =
       (rTier === 1 ? 65 : 15) +
       jlptScore +
@@ -621,7 +671,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
       id: e.id,
       surface: surf,
       wordReading: e.r,
-      meaningRu: formatRuGloss(e.ru[0]).split(/[;]/)[0].trim().slice(0, 72),
+      meaningRu: briefSense(e.ru[0]),
       targetReading: mh,
       baseReading: katakanaToHiragana(hit.baseReading || mh),
       readingType: hit.type || '',
@@ -633,10 +683,17 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     });
   }
 
+  // A single-character token needs a real phrase to disambiguate its reading.
+  if (!novelForms.length && !outsideForms.length) {
+    const row = histArr.find(x => x.word === ch && x.phrase?.length > 1 &&
+      (x.chapter < currentChIdx || (x.chapter === currentChIdx && occ?.seenWords?.has(ch))));
+    if (row) novelForms.push({surface:ch,wordReading:row.reading,targetReading:row.reading,
+      baseReading:row.reading,meaningRu:studyEvidence(ch,row.reading,dict)?.gloss || '',
+      phrase:row.phrase,fromNovel:true,score:1});
+  }
   novelForms.sort((a, b) => b.score - a.score);
   outsideForms.sort((a, b) => b.score - a.score);
-  const everydayOutside = outsideForms.filter((f) => f.isEveryday);
-  return { novelForms, outsideForms: everydayOutside.length ? everydayOutside : outsideForms };
+  return { novelForms, outsideForms };
 }
 
 export function findTransferWordForKanji(ch, dict, seenWords = new Set(), preferredReading = '') {
@@ -723,6 +780,7 @@ function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, se
     promptLabel: form.fromNovel
       ? 'Узнайте чтение без опоры на предложение'
       : 'Прочитайте кандзи в ДРУГОМ слове (вне текста)',
+    phrase:form.phrase || '',
     transferWord: form.surface,
     wordReading: form.wordReading,
     wordMeaning: form.meaningRu,
@@ -735,21 +793,21 @@ function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, se
 }
 
 function makeMeaningQuestion({ ch, occ, kanjiMap, familiarKanjiSet, referenceForm, seed, sourceTag, reviewLabel = '', stage = 2 }) {
-  const kInfo = kanjiMap[ch];
-  const meaning = conciseKanjiMeaning(kInfo);
+  const meaning = referenceForm.meaningRu;
   return {
     id: `${ch}:mn`,
     ch,
     stage,
     type: 'meaning',
     source: sourceTag,
-    formBadge: reviewLabel ? `${reviewLabel} · значение` : 'Изолированный кандзи',
-    promptLabel: 'Вспомните значение кандзи без контекста',
+    formBadge: reviewLabel ? `${reviewLabel} · смысл слова` : 'Значение в слове',
+    promptLabel: 'Вспомни значение всего слова',
     correct: meaning,
     options: [],
     kanjiMeaning: meaning,
     sampleWord: occ?.sampleWord || '',
     sampleReading: occ?.sampleReading || '',
+    phrase:referenceForm?.phrase || '',
     transferWord: referenceForm?.surface || '',
     transferReading: referenceForm?.wordReading || '',
     transferMeaning: referenceForm?.meaningRu || ''
@@ -760,7 +818,6 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   const kanjiMap = dict?.kanjiMap || {};
   const kInfo = kanjiMap[ch];
   if (!kInfo) return [];
-  const meaning = conciseKanjiMeaning(kInfo);
   const cards = [];
 
   const forms = selectMultiWordForms(ch, occ, dict, currentChIdx, {
@@ -781,13 +838,32 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     }));
   }
 
-  if (meaning && (fullForms || !cards.length)) {
+  let ref = forms.find(f=>f.meaningRu);
+  if (!ref && !forms.length) {
+    const examples = studyIndex(dict)?.byChar.get(ch) || [];
+    for (const row of examples) {
+      if (row.chapter >= currentChIdx && !occ?.seenWords.has(row.word)) continue;
+      const ev = studyEvidence(row.word,row.reading,dict);
+      if (ev?.gloss) { ref = {surface:row.word,wordReading:row.reading,meaningRu:ev.gloss}; break; }
+    }
+  }
+  if (!forms.length) {
+    // Jukujikun and author ruby are evidence for the whole word only.
+    const row = studyIndex(dict)?.byChar.get(ch)?.find(x=>x.word.length>1 &&
+      (x.chapter<currentChIdx || (x.chapter===currentChIdx && occ?.seenWords?.has(x.word))));
+    if (row) cards.push({type:'transfer_reading',id:ch+':whole:'+row.word,
+      ch,source:sourceTag,stage:1,fromNovel:true,wholeOnly:true,
+      formBadge:'Целиком · чтение из книги',transferWord:row.word,
+      wordReading:row.reading,wordMeaning:studyEvidence(row.word,row.reading,dict)?.gloss || '',
+      correct:normalizeHiraganaAnswer(row.reading),options:[]});
+  }
+  if (ref && (fullForms || !cards.length)) {
     cards.push(makeMeaningQuestion({
       ch,
       occ,
       kanjiMap,
       familiarKanjiSet,
-      referenceForm: forms[0] || null,
+      referenceForm: ref,
       seed: `${seed}:mn`,
       sourceTag,
       reviewLabel,
@@ -811,7 +887,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   }
 
   for (const q of cards) {
-    if (q.type !== 'transfer_reading') continue;
+    if (q.type !== 'transfer_reading' || q.wholeOnly) continue;
     const accepted = new Set([q.correct]);
     for (const r of collectAcceptedReadings(q.transferWord,q.wordReading,dict)) {
       const segments = alignWordReading(q.transferWord,r,kanjiMap);
@@ -985,7 +1061,9 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
     if (al.length !== chars.length) return;
     if (al.some((a) => !a.matched || a.baseReading === null || a.type === 'составное')) return;
 
-    const wordMeaning = cleanCompoundGloss(primaryEntry);
+    const ev = studyEvidence(word,read,dict);
+    if (!ev) return;
+    const wordMeaning = ev?.gloss || '';
     const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
     if (targetSet.size > 0 && targetHitCount === 0) return;
 
@@ -1022,7 +1100,11 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
         const matches = surf.match(/[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}/g) || [];
         for (const sub of matches) {
           const hitEntry = getDictEntriesByWord(sub, dict).find((e) => e.k?.includes(sub) && cleanCompoundGloss(e));
-          if (hitEntry) considerWord(sub, hitEntry.r, hitEntry);
+          if (!hitEntry || !tok.r) continue;
+          const [before,after] = surf.split(sub);
+          if (hasKanji(before) || hasKanji(after) ||
+              katakanaToHiragana(before + hitEntry.r + after) !== katakanaToHiragana(tok.r)) continue;
+          considerWord(sub, hitEntry.r, hitEntry);
         }
       }
     }
@@ -1123,15 +1205,14 @@ export function findSynthesisCompounds({
       const w = e.k[0];
       if (!PURE_KANJI_2_3_RE.test(w) || candidates.has(w) || seenWords.has(w)) continue;
       if (seenLongSurfs.some((ps) => ps.includes(w))) continue;
-      const inVol20 = Boolean(dict?.novelHistory?.words?.[w]?.length);
-      if (!e.j && !inVol20) continue;
+      if (!spokenForm(e,w,e.r,dict)) continue;
 
       const chars = [...w];
       if (new Set(chars).size < 2 || w.includes('々')) continue;
       if (!chars.every((c) => exposed.has(c))) continue;
       if (activeSet.size && !chars.some((c) => activeSet.has(c))) continue;
 
-      const wordMeaning = cleanCompoundGloss(e);
+      const wordMeaning = briefSense(e.ru[0]);
       if (!wordMeaning) continue;
 
       const read = normalizeHiraganaAnswer(e.r);
@@ -1162,7 +1243,7 @@ export function findSynthesisCompounds({
         }
       }
       const targetHitCount = chars.filter((c) => activeSet.has(c)).length;
-      const jlptBoost = e.j >= 4 ? 65 : (e.j === 3 ? 50 : (e.j === 2 ? 32 : (inVol20 ? 25 : 10)));
+      const jlptBoost = e.j >= 4 ? 65 : (e.j === 3 ? 50 : (e.j === 2 ? 32 : 10));
 
       const sc =
         seenMatchCount * 45 +
@@ -1508,6 +1589,10 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   const pool = [];
   for (const st of kanjiStates?.values?.() || []) {
     if (!st?.ch || !kanjiMap[st.ch]) continue;
+    const index = studyIndex(dict);
+    if (index && !index.byChar.has(st.ch) &&
+        !(dict.kanjiToEntries?.get(st.ch) || []).some(e=>e.k[0]?.length>=2 && e.k[0].length<=4 &&
+          spokenForm(e,e.k[0],e.r,dict))) continue;
     if (st.status !== 'learning' && st.status !== 'known') continue;
     if (st.manualKnown && (!st.nextReviewAt || st.nextReviewAt > now)) continue;
     const isDueTime = !st.nextReviewAt || st.nextReviewAt <= now;
@@ -1523,13 +1608,14 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   }
 
   pool.sort((a, b) => b.sc - a.sc || a.updatedAt - b.updatedAt);
-  const picked = pool.slice(0, limit);
+  const picked = [];
   const seed = `srs:${Math.floor(now / 60000)}`;
   const wave1 = [];
   const wave2 = [];
   const wave3 = [];
 
-  for (const item of picked) {
+  for (const item of pool) {
+    if (picked.length >= limit) break;
     const cards = buildKanjiCardBundle({
       ch: item.ch,
       occ: null,
@@ -1537,10 +1623,12 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
       currentChIdx: 999,
       familiarKanjiSet, previous:kanjiStates.get(item.ch),
       seed,
-      sourceTag: 'srs',
-      reviewLabel: '🔁 SRS',
-      fullForms: true
+      sourceTag:'srs',
+      reviewLabel:'🔁 SRS',
+      fullForms:true
     });
+    if (!cards.length) continue;
+    picked.push(item);
     for (const c of cards) {
       if (c.stage === 1) wave1.push(c);
       else if (c.stage === 2) wave2.push(c);

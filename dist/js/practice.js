@@ -1,4 +1,4 @@
-import { applyKanjiSrsResult } from './study-engine.js';
+import { applyKanjiSrsResult, studyEvidence } from './study-engine.js';
 
 // A word has independent recall schedules for pronunciation and meaning.
 const DAYS = [1, 3, 7, 14, 30, 60, 120];
@@ -67,7 +67,7 @@ export function shortSession(deck, settings, states, step) {
   const words = new Set();
   const take = q => {
     if (!q || chosen.length >= limit) return;
-    const word = q.word || (q.type === 'transfer_reading' && q.transferWord) || q.ch;
+    const word = q.word || q.transferWord || q.ch;
     if (words.has(word) || [...word].some(c => used.has(c)) || used.has(q.ch)) return;
     chosen.push(q);
     words.add(word);
@@ -125,7 +125,9 @@ export function chapterPlan(chapter, dict, words, keyOf) {
     const e = dict.getEntry(t.d);
     const id = keyOf(t,e);
     const state = words.get(id);
-    const reading = t.b ? e?.r : t.r || e?.r;
+    const reading = t.r || (!t.b && e?.r);
+    const ev = dict.novelHistory ? studyEvidence(t.s,reading,dict) : {gloss:e?.ru?.[0]};
+    if (!ev) continue;
     if (t.uncertain || !reading || !e?.ru?.[0] || e.pos === 'pn' || state?.status === 'ignore') continue;
     total++;
     if ((!state?.reading || state.reading === reading) && (state?.status === 'known' ||
@@ -134,7 +136,7 @@ export function chapterPlan(chapter, dict, words, keyOf) {
       continue;
     }
     if (state?.status === 'known') continue;
-    if (!counts.has(id)) counts.set(id, { id, surface:t.b || t.s, reading, ru:e.ru[0], count:0 });
+    if (!counts.has(id)) counts.set(id, { id, surface:t.s, reading, ru:ev.gloss, count:0 });
     counts.get(id).count++;
   }
   const list = [...counts.values()].sort((a,b) => b.count - a.count);
@@ -216,21 +218,24 @@ export function checkpointSession(deck, settings, states, step) {
   const count = Math.min(n, Math.max(3, Math.min(5, Math.ceil(n/3))));
   const candidates = singles.filter(q=>q.type === 'meaning' && !meanings.includes(q));
   for (let i=0; i<candidates.length && meanings.length<count; i++)
-    meanings.push(candidates[(i+step)%candidates.length]);
+  {
+    const candidate = candidates[(i+step)%candidates.length];
+    if (!meanings.some(q=>q.transferWord===candidate.transferWord)) meanings.push(candidate);
+  }
 
   const reserved = new Set(deck.targetKanji);
-  for (const q of readings) for (const c of q.word || q.transferWord) reserved.add(c);
+  for (const q of [...readings,...meanings]) for (const c of q.word || q.transferWord) reserved.add(c);
   const quota = Math.min(settings.reviewQuota ?? 3, n >= 14 ? 2 : 3);
   for (const ch of deck.reviewKanji) {
     if (reviews.length >= quota) break;
     const s = states.get(ch);
     const wantMeaning = s?.retrySkill ? s.retrySkill === 'meaning' : s?.lastSkill === 'reading';
     const options = deck.questions.filter(q => q.source === 'srs' && q.ch === ch &&
-      ![...(q.type === 'meaning' ? ch : q.transferWord)].some(c => reserved.has(c)));
+      ![...q.transferWord].some(c => reserved.has(c)));
     const q = options.find(q => (q.type === 'meaning') === wantMeaning) || options[0];
     if (!q) continue;
     reviews.push(q);
-    for (const c of q.type === 'meaning' ? ch : q.transferWord) reserved.add(c);
+    for (const c of q.transferWord) reserved.add(c);
   }
   return {...deck, questions:[...meanings,...readings,...reviews],
     targetKanji:deck.targetKanji.filter(c => !deferred.includes(c)), deferred,
@@ -270,9 +275,9 @@ export function checkpointObservations(queue, ch) {
     if (q.isRetry || !q.answered) continue;
     if (q.targets) {
       const hit = readingResults(q).find(k => k.ch === ch);
-      if (hit) observations.push({...hit,skill:'reading',word:q.word || q.transferWord,transfer:!q.fromNovel});
+      if (hit) observations.push({...hit,wholeOnly:q.wholeOnly,skill:'reading',word:q.word || q.transferWord,transfer:!q.fromNovel});
     } else if (q.source !== 'compound' && q.ch === ch) {
-      observations.push({skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
+      observations.push({wholeOnly:q.wholeOnly,skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
         partial:q.partial,assisted:q.assisted && q.isCorrect,word:q.transferWord,reading:q.correct,transfer:!q.fromNovel});
     }
   }
@@ -305,6 +310,7 @@ export function scheduleCheckpoint(prev, observations, context) {
         o.partial ? 'partial' : o.correct,now).skills.meaning;
     } else {
       updated.lastWord = o.word;
+      if (o.wholeOnly) continue;
       const old = updated.readings[o.reading] || {};
       if (old.step === studyStep) continue;
       updated.readings[o.reading] = {step:studyStep,streak:o.correct ? (old.streak || 0)+1 : 0,
