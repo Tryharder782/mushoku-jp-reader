@@ -603,7 +603,49 @@ export function studyCard(card,dict) {
   return {...card,ru:evidence.gloss,sentence:card.sentence || evidence.row?.phrase || ''};
 }
 
-export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowExternal = true, maxPara = Infinity } = {}) {
+// A chapter number is not proof that the intervening paragraphs were read.
+// Keep this derived scope out of persisted preferences.
+export function readScopeFor(progress = {}, viewed = {}) {
+  const scope = new Map();
+  for (const id of new Set([...Object.keys(progress), ...Object.keys(viewed)])) {
+    const state = progress[id] || {};
+    const indices = new Set(Object.keys(viewed[id] || {}).filter(k=>viewed[id][k]).map(Number));
+    const spans = [...(state.lockedParts || []), ...Object.values(state.completed || {}).map(c=>c.span)];
+    for (const span of spans) {
+      if (!span || !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.end > 100000) continue;
+      for (let i=span.start; i<span.end; i++) indices.add(i);
+    }
+    scope.set(id,indices);
+  }
+  return scope;
+}
+
+function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now, standalone=false) {
+  const chapters = dict?.manifest?.chapters || dict?.novelHistory?.chapters || [];
+  const scope = settings.readScope;
+  const seen = (chapter,p) => {
+    if (!(standalone && scope) && !(chapter < currentChIdx || (chapter === currentChIdx && p < maxPara))) return false;
+    return !scope || !!scope.get(chapters[chapter]?.id)?.has(p);
+  };
+  const eligible = o => {
+    if (o.due > now) return false;
+    const ev = studyEvidence(o.word,o.wordReading,dict);
+    if (!ev) return false;
+    if (o.transfer) return allowExternal && ev.common;
+    // A compound can occur inside a longer token before its first standalone index row.
+    if (o.partSource) return seen(o.partSource.chapter,o.partSource.p);
+    return ev.row ? seen(ev.row.chapter,ev.row.p) : allowExternal && ev.common;
+  };
+  const retryFor = st => st?.openReviews?.find(eligible);
+  const available = st => {
+    if (st.openReviews?.length) return !!retryFor(st);
+    if (allowExternal || !studyIndex(dict)) return true;
+    return studyIndex(dict).byChar.get(st.ch)?.some(row=>seen(row.chapter,row.p));
+  };
+  return {seen,retryFor,available};
+}
+
+export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowExternal = true, maxPara = Infinity, policy } = {}) {
   const kanjiMap = dict?.kanjiMap || {};
   if (!dict?.kanjiToEntries?.size && dict?.entries?.length && typeof dict.buildKanjiIndex === 'function') {
     dict.buildKanjiIndex();
@@ -631,7 +673,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
   for (const {chapter,p,word:wordBase,reading:r,id:dictId,phrase} of histArr) {
     const isEarlierChapter = chapter < currentChIdx;
     const isEarlierPart = chapter === currentChIdx && typeof p === 'number' && p < maxPara;
-    if ((!isEarlierChapter && !isEarlierPart) || wordBase.length < 2 || wordBase.includes('々')) continue;
+    if ((policy ? !policy.seen(chapter,p) : !isEarlierChapter && !isEarlierPart) || wordBase.length < 2 || wordBase.includes('々')) continue;
     seenNovelWords.add(wordBase);
     if (seenSurf.has(wordBase)) continue;
     const e = dictId ? dict.getEntry(dictId) : null;
@@ -721,7 +763,8 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
   // A single-character token needs a real phrase to disambiguate its reading.
   if (!novelForms.length && !outsideForms.length) {
     const row = histArr.find(x => x.word === ch && x.phrase?.length > 1 &&
-      (x.chapter < currentChIdx || (x.chapter === currentChIdx && ((typeof x.p === 'number' && x.p < maxPara) || occ?.seenWords?.has(ch)))));
+      (occ?.seenWords?.has(ch) || (policy ? policy.seen(x.chapter,x.p) :
+        x.chapter < currentChIdx || (x.chapter === currentChIdx && x.p < maxPara))));
     const scene = occ?.scenes?.get(ch);
     if (row && (!scene || row.reading === scene.wordReading)) {
       const origin = occ?.seenWords?.has(ch) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
@@ -747,8 +790,8 @@ export function findTransferWordForKanji(ch, dict, seenWords = new Set(), prefer
   return outsideForms[0];
 }
 
-function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirst = true, familiarKanjiSet = new Set(), previous, allowExternal = true, maxPara = Infinity } = {}) {
-  const { novelForms, outsideForms } = collectKanjiWordForms(ch, occ, dict, currentChIdx, { allowExternal, maxPara });
+function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirst = true, familiarKanjiSet = new Set(), previous, allowExternal = true, maxPara = Infinity, policy } = {}) {
+  const { novelForms, outsideForms } = collectKanjiWordForms(ch, occ, dict, currentChIdx, { allowExternal, maxPara, policy });
   const rank = f => f.score + (previous?.readings?.[f.targetReading] ? 35 : 0) +
     (extractKanjiChars(f.surface).every(c => c === ch || familiarKanjiSet.has(c)) ? 55 : 0)
     - (previous?.lastWord === f.surface ? 120 : 0);
@@ -862,21 +905,22 @@ function makeMeaningQuestion({ ch, occ, kanjiMap, familiarKanjiSet, referenceFor
   };
 }
 
-function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarKanjiSet, seed, sourceTag, reviewLabel = '', fullForms = true, allowExternal = true, maxPara = Infinity }) {
+function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarKanjiSet, seed, sourceTag, reviewLabel = '', fullForms = true, allowExternal = true, maxPara = Infinity, policy }) {
   const kanjiMap = dict?.kanjiMap || {};
   const kInfo = kanjiMap[ch];
   if (!kInfo) return [];
   const cards = [];
   // Replay the original task before selecting transfer examples. Never reuse a saved answer.
-  const retry = previous?.openReviews?.[0];
+  const retry = policy?.retryFor(previous);
   if (sourceTag === 'srs' && retry && studyEvidence(retry.word,retry.wordReading,dict)) {
     const meaning = retry.skill === 'meaning';
     const answer = meaning ? briefSense(retry.gloss) : retry.reading;
     if (answer) return [{
       id:ch+':retry:'+retry.word, ch, stage:1, source:sourceTag, exactRetry:true,
       sourceOrigin: retry.transfer ? 'external' : 'earlier_novel',
+      partSource:retry.partSource, groupRetry:retry.groupRetry,
       sourceLabel: 'Повтор · прежняя ошибка',
-      formBadge:'Повтор · прежняя ошибка', fromNovel:!retry.transfer,
+      formBadge:retry.transfer ? 'Повтор · внешнее слово' : 'Повтор · прежняя ошибка', fromNovel:!retry.transfer,
       transferWord:retry.word, phrase:retry.phrase, correct:answer, options:[],
       ...(meaning ? {type:'meaning',transferReading:retry.wordReading,transferMeaning:answer} :
         {type:'transfer_reading',wordReading:retry.wordReading,wordMeaning:retry.gloss,
@@ -885,7 +929,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   }
 
   const forms = selectMultiWordForms(ch, occ, dict, currentChIdx, {
-    preferNovelFirst: sourceTag === 'part', familiarKanjiSet, previous, allowExternal, maxPara
+    preferNovelFirst: sourceTag === 'part', familiarKanjiSet, previous, allowExternal, maxPara, policy
   });
 
   if (forms[0]) {
@@ -908,7 +952,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     for (const row of examples) {
       const isEarlierChapter = row.chapter < currentChIdx;
       const isEarlierPart = row.chapter === currentChIdx && ((typeof row.p === 'number' && row.p < maxPara) || occ?.seenWords?.has(row.word));
-      if (!isEarlierChapter && !isEarlierPart) continue;
+      if (!policy.seen(row.chapter,row.p)) continue;
       const ev = studyEvidence(row.word,row.reading,dict);
       if (ev?.gloss) {
         const origin = occ?.seenWords?.has(row.word) ? 'part' : (isEarlierPart ? 'earlier_part' : 'earlier_chapter');
@@ -921,7 +965,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   if (!forms.length) {
     // Jukujikun and author ruby are evidence for the whole word only.
     const row = studyIndex(dict)?.byChar.get(ch)?.find(x=>x.word.length>1 &&
-      (x.chapter<currentChIdx || (x.chapter===currentChIdx && ((typeof x.p === 'number' && x.p < maxPara) || occ?.seenWords?.has(x.word)))));
+      (policy.seen(x.chapter,x.p) || (occ?.scenes?.get(x.word)?.wordReading === x.reading)));
     if (row) {
       const origin = occ?.seenWords?.has(row.word) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
       const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
@@ -1508,6 +1552,10 @@ export function buildPartQuizDeck({
     return true;
   };
 
+  const allowExternal = settings.includeExternalInCheckpoint ?? !settings.checkpointOnly;
+  const bundleChIdx = currentChIdx >= 0 ? currentChIdx : 999;
+  const maxPara = currentChIdx >= 0 ? partStart : Infinity;
+  const policy = reviewPolicy(dict,settings,bundleChIdx,maxPara,allowExternal,now);
   const reviewItems = [];
   if (kanjiStates && reviewQuota > 0) {
     const pool = [];
@@ -1515,7 +1563,7 @@ export function buildPartQuizDeck({
       if (!st?.ch || targetSet.has(st.ch) || !kanjiMap[st.ch]) continue;
       if (st.status !== 'learning' && st.status !== 'known') continue;
       if (st.manualKnown && (!st.nextReviewAt || now < st.nextReviewAt)) continue;
-      if (!hasAppearedBeforePart(st.ch, st)) continue;
+      if (!hasAppearedBeforePart(st.ch, st) || !policy.available(st)) continue;
 
       if (st.pending && !st.reps && st.firstChapterId === chapter?.id && st.firstPartStart >= partStart) continue;
       const testedRecentlySameStep = st.lastTestedStep !== undefined && st.lastTestedStep >= studyStep;
@@ -1547,11 +1595,6 @@ export function buildPartQuizDeck({
     reviewItems.push(...pool.slice(0, reviewQuota));
   }
 
-  const allowExternal = settings.includeExternalInCheckpoint !== undefined
-    ? Boolean(settings.includeExternalInCheckpoint)
-    : !settings.checkpointOnly;
-  const bundleChIdx = currentChIdx >= 0 ? currentChIdx : 999;
-  const maxPara = currentChIdx >= 0 ? partStart : Infinity;
   const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}:s${studyStep}`;
 
   const wave1 = [];
@@ -1568,7 +1611,7 @@ export function buildPartQuizDeck({
       seed,
       sourceTag: 'part',
       fullForms: true,
-      allowExternal,
+      allowExternal, policy,
       maxPara
     });
     for (const c of cards) {
@@ -1599,7 +1642,7 @@ export function buildPartQuizDeck({
       sourceTag: 'srs',
       reviewLabel,
       fullForms: needTwoCards,
-      allowExternal,
+      allowExternal, policy,
       maxPara
     });
     // Cap review item at 2 cards (1 reading + optional meaning) so new part kanji lead cleanly
@@ -1653,6 +1696,17 @@ export function buildPartQuizDeck({
     }
   }
 
+  // Bind an actual occurrence to current-part questions, including embedded compounds.
+  for (const q of [...groups,...wave1,...wave2,...wave3]) {
+    if (currentChIdx < 0 || q.sourceOrigin !== 'part' || q.source === 'srs') continue;
+    const word = q.word || q.transferWord;
+    for (let p=partStart; p<(part?.end ?? chapter.paragraphs.length); p++) {
+      if (chapter.paragraphs[p]?.t.some(t=>t.s.includes(word))) {
+        q.partSource = {chapter:currentChIdx,p};
+        break;
+      }
+    }
+  }
   return {
     chapterId: chapter?.id || '',
     targetKanji: targetItems.map((x) => x.ch),
@@ -1689,6 +1743,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   }
   const srsChIdx = maxReadChIdx >= 0 ? maxReadChIdx : 999;
   const srsMaxPara = typeof settings?.maxReadPara === 'number' ? settings.maxReadPara : Infinity;
+  const policy = reviewPolicy(dict,settings,srsChIdx,srsMaxPara,allowExternal,now,true);
 
   const pool = [];
   for (const st of kanjiStates?.values?.() || []) {
@@ -1701,7 +1756,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
     if (st.manualKnown && (!st.nextReviewAt || st.nextReviewAt > now)) continue;
     const isDueTime = !st.nextReviewAt || st.nextReviewAt <= now;
     const isDueStep = st.nextReviewStep != null && studyStep >= st.nextReviewStep;
-    if (!isDueTime && !isDueStep) continue;
+    if ((!isDueTime && !isDueStep) || !policy.available(st)) continue;
 
     const daysSince = (now - (st.updatedAt || st.lastReviewedAt || 0)) / 86400000;
     const ageBonus = daysSince >= 5 ? 70 : (daysSince >= 0.75 ? 40 : 0);
@@ -1733,7 +1788,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
       reviewLabel:'🔁 SRS',
       fullForms:true,
       allowExternal,
-      maxPara: srsMaxPara
+      policy, maxPara: srsMaxPara
     });
     if (!cards.length) continue;
     picked.push(item);

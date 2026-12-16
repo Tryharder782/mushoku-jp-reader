@@ -191,6 +191,7 @@ function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 
     if (!h?.surface) continue;
     if (h.last && now - h.last > 7 * 86400000) continue;
     hintSurfaces.add(h.surface);
+    if (h.form) hintSurfaces.add(h.form);
     for (const c of h.surface) if (/\p{Script=Han}/u.test(c)) hintChars.add(c);
   }
   const origTargetSet = new Set(deck.targetKanji || []);
@@ -212,11 +213,12 @@ function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 
       ? cand.kanjiList.filter((c) => remaining.has(c))
       : (remaining.has(cand.ch) ? [cand.ch] : []);
     if (!targets.length) return -9999;
-    const hintHit = hintSurfaces.has(word) || targets.some((c) => hintChars.has(c));
+    const exactHint = hintSurfaces.has(word);
+    const hintHit = targets.some((c) => hintChars.has(c));
     const maxOcc = Math.max(0, ...targets.map((c) => deck.occMap?.get?.(c)?.count || 0));
     const multiTargetBonus = targets.length >= 2 ? 80 + targets.length * 10 : 0;
     const isCompoundWord = [...word].length >= 2;
-    return (hintHit ? 200 : 0) +
+    return (exactHint ? 400 : hintHit ? 200 : 0) +
       multiTargetBonus +
       (maxOcc >= 2 ? 40 : 0) +
       (cand.fromNovel && isCompoundWord ? 25 : 0) +
@@ -430,11 +432,17 @@ export function checkpointObservations(queue, ch) {
     const evidence = {
       word:q.word || q.transferWord, wordReading:q.wordReading || q.transferReading,
       phrase:q.phrase || '', gloss:q.wordMeaning || q.transferMeaning || '',
-      wholeOnly:!!q.wholeOnly, transfer:!q.fromNovel, acceptedReadings:q.acceptedReadings
+      wholeOnly:!!q.wholeOnly, transfer:!q.fromNovel, acceptedReadings:q.acceptedReadings,
+      partSource:q.partSource, groupRetry:q.groupRetry
     };
     if (q.targets) {
       const hit = readingResults(q).find(k => k.ch === ch);
-      if (hit) observations.push({...evidence,...hit,skill:'reading'});
+      if (hit) {
+        // The first target owns a single whole-word review, never a made-up per-kanji miss.
+        const groupRetry = hit.uncertain && !q.assisted && ch === q.targets[0];
+        observations.push({...evidence,...hit,skill:'reading',
+          ...(groupRetry ? {groupRetry:true,wholeOnly:true,reading:q.wordReading} : {})});
+      }
     } else if (q.source !== 'compound' && q.ch === ch) {
       observations.push({...evidence,skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
         partial:q.partial,assisted:!!q.assisted,reading:q.correct});
@@ -448,6 +456,16 @@ function evidenceKey(o) {
   return JSON.stringify([o.word, o.wordReading, o.skill, o.skill === 'meaning' ? o.gloss : o.reading]);
 }
 
+// Each checkpoint staggers misses, counting an ambiguous compound only once.
+export function checkpointRetryDelays() {
+  let failures = 0;
+  return observations => {
+    const miss = observations.some(o=>!o.assisted && !o.correct && !o.partial && (!o.uncertain || o.groupRetry));
+    if (!miss || ++failures <= 2) return 6;
+    return failures === 3 ? 24 : 48;
+  };
+}
+
 export function scheduleCheckpoint(prev, observations, context) {
   const {now,studyStep} = context;
   const assistedCount = observations.filter(o=>o.assisted).length;
@@ -455,9 +473,9 @@ export function scheduleCheckpoint(prev, observations, context) {
   if (!observations.length && assistedCount && prev.nextReviewAt > now) {
     return {updated:{...prev,assistedCount:(prev.assistedCount || 0)+assistedCount},cleanPass:false,neutral:true};
   }
-  const failed = observations.find(o=>!o.correct && !o.partial && !o.uncertain);
+  const failed = observations.find(o=>!o.correct && !o.partial && !o.uncertain && !o.groupRetry);
   const partial = observations.some(o=>o.partial);
-  const uncertain = observations.some(o=>o.uncertain);
+  const uncertain = observations.some(o=>o.uncertain || (o.groupRetry && !o.correct));
   const cleanPass = !!observations.length && !failed && !partial && !uncertain;
   let updated = applyKanjiSrsResult(prev,{...context,cleanPass});
   // An ambiguous compound cannot tell us which character was forgotten.
@@ -475,7 +493,7 @@ export function scheduleCheckpoint(prev, observations, context) {
   updated.retrySkill = failed?.skill || (uncertain ? 'reading' : partial ? 'meaning' :
     prev.retrySkill || '');
   for (const o of observations) {
-    if (o.uncertain) continue;
+    if (o.uncertain && !o.groupRetry) continue;
     if (o.word && o.wordReading) {
       const key = evidenceKey(o);
       const old = updated.wordSkills[key] || {};
@@ -506,8 +524,13 @@ export function scheduleCheckpoint(prev, observations, context) {
   updated.openReviews = [...open.values()].sort((a,b)=>a.due-b.due);
   if (open.size) {
     updated.retrySkill = updated.openReviews[0].skill;
-    updated.status = 'learning';
-    updated.srsBox = 0;
+    if (updated.openReviews.some(o=>!o.groupRetry)) {
+      updated.status = 'learning';
+      updated.srsBox = 0;
+    } else if (uncertain) {
+      updated.status = prev.status || 'learning';
+      updated.srsBox = prev.srsBox || 0;
+    }
     updated.nextReviewStep = null;
     updated.nextReviewAt = Math.max(now + 600000, updated.openReviews[0].due);
   } else if (cleanPass) {
@@ -540,10 +563,11 @@ export function pickNextSceneProbeParagraph(chapter, afterParaIdx = 0, usedIndic
   const paras = chapter?.paragraphs || [];
   if (!paras.length) return null;
   const used = usedIndices instanceof Set ? usedIndices : new Set(usedIndices || []);
-  const start = Math.max(0, Math.min(Number(afterParaIdx) || 0, paras.length - 1));
+  const start = Math.max(0, Number(afterParaIdx) || 0);
+  if (start >= paras.length) return null;
   const order = [];
   for (let i = start; i < paras.length; i++) order.push(i);
-  for (let i = 0; i < start; i++) order.push(i);
+
 
   const plainOf = (p) => (p?.t || []).map((t) => t.s || '').join('').trim();
   const countKanji = (s) => (s.match(/[\u4E00-\u9FFF\u3400-\u4DBF]/g) || []).length;
@@ -561,13 +585,13 @@ export function pickNextSceneProbeParagraph(chapter, afterParaIdx = 0, usedIndic
       fallback = { pIdx: idx, para, text };
     }
   }
-  if (fallback) return fallback;
-  for (const idx of order) {
-    const para = paras[idx];
-    const text = plainOf(para);
-    if (countKanji(text) >= 1 && text.length >= 10) return { pIdx: idx, para, text };
-  }
-  return null;
+  return fallback;
+}
+
+export function sceneProbeHistory(settings, chapterId) {
+  const used = new Set(settings.probedParagraphs?.[chapterId] || []);
+  for (const row of settings.sceneProbes || []) if (row.chapterId === chapterId) used.add(row.pIdx);
+  return used;
 }
 
 export function summarizeSceneProbes(probes = [], now = new Date()) {

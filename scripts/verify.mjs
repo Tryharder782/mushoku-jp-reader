@@ -894,6 +894,60 @@ async function main() {
   for (const pair of ['敵方|てきがた','叩かれた|たたかれた','倒され|たおされ']) assert(pairKeys.has(pair),pair);
   console.log('✓ v19 P0 exact retries, neutral assistance, whole words, gloss and context');
 
+  // P1.1. A single delayed word task survives a missed compound. Hints are neutral.
+  {
+    const {readScopeFor} = await import('../app/js/study-engine.js');
+    const {sceneProbeHistory,checkpointRetryDelays} = await import('../app/js/practice.js');
+    const unknown = {...vague,typedAnswer:'',unknown:true};
+    const groupStates = magic.targets.map(ch=>assess({ch,srsBox:2,lapses:1},unknown,1));
+    assert.equal(groupStates.flatMap(st=>st.openReviews).length,1);
+    for (const st of groupStates) {
+      assert.equal(st.lapses,1);
+      assert.equal(st.srsBox,2);
+      assert.deepEqual(st.readings,{});
+    }
+    const owner = groupStates[0];
+    const saved = owner.openReviews[0];
+    assert(saved.groupRetry && saved.wholeOnly && saved.partSource && !saved.transfer);
+    assert.equal(saved.reading,'まほうだいがく');
+    const delay = checkpointRetryDelays();
+    assert.deepEqual([saved,{...saved,assisted:true},saved,saved,saved].map(o=>delay([o])),[6,6,6,24,48]);
+    assert.equal(assess({ch:owner.ch},{...unknown,assisted:true},1).openReviews.length,0);
+    const scope = readScopeFor({[ch218.id]:{lockedParts:[adaptParts[0]]}});
+    const viewed = readScopeFor({}, {[ch218.id]:{[saved.partSource.p]:true}});
+    const scopedDeck = (st,readScope,includeExternalInCheckpoint=false,now=day*2) =>
+      buildSrsReviewDeck({dict:store,kanjiStates:new Map([[st.ch,st]]),studyStep:18,now,
+        settings:{readScope,includeExternalInCheckpoint}});
+    assert.equal(scopedDeck(owner,scope,false,day+1000).totalDue,0);
+    assert.equal(scopedDeck(owner,new Map()).totalDue,0);
+    assert.equal(scopedDeck(owner,viewed).totalDue,1);
+    const replay = scopedDeck(owner,scope).questions[0];
+    assert(replay.exactRetry && replay.wholeOnly && replay.groupRetry);
+    assert.equal(replay.correct,'まほうだいがく');
+    assert.equal(replay.transferWord,'魔法大学');
+    const twice = assess(owner,{...replay,isCorrect:false},2);
+    assert.equal(twice.lapses,1);
+    assert.equal(twice.openReviews.length,1);
+    const closed = assess(twice,{...replay,isCorrect:true},3);
+    assert.equal(closed.openReviews.length,0);
+    assert.deepEqual(closed.readings,{});
+    assert.equal(scopedDeck(failedReading,scope).totalDue,0);
+    assert.equal(scopedDeck(failedReading,scope,true).questions[0].transferWord,'首相');
+    const partReviews = (st,readScope) => buildPartQuizDeck({chapter:ch218,part:adaptParts[5],dict:store,
+      kanjiStates:new Map([[st.ch,st]]),now:2*day,studyStep:18,
+      settings:{readScope,includeExternalInCheckpoint:false,checkpointOnly:true,reviewQuota:6}
+    }).questions.filter(q=>q.exactRetry);
+    assert.equal(partReviews(failedReading,scope).length,0);
+    assert.equal(partReviews(owner,new Map()).length,0);
+    assert.equal(partReviews(owner,scope)[0]?.transferWord,'魔法大学');
+    const history = sceneProbeHistory({probedParagraphs:{[ch218.id]:[0]},sceneProbes:[
+      {chapterId:ch218.id,pIdx:1},{chapterId:'other',pIdx:2}]},ch218.id);
+    assert.deepEqual([...history],[0,1]);
+    assert.equal(pickNextSceneProbeParagraph(ch218,ch218.paragraphs.length,new Set()),null);
+    assert.equal(pickNextSceneProbeParagraph(ch218,0,new Set(ch218.paragraphs.keys())),null);
+    console.log('✓ P1.1 whole-word retries, read scope, strict mode and no scene recycling');
+  }
+
   // v20 P1 (06-11): short checkpoint, delayed reviews, kana-first metric, novel-only source, furigana & scene probes
   assert.equal(DEFAULT_SETTINGS.checkpointMode, 'short');
   assert.equal(DEFAULT_SETTINGS.includeExternalInCheckpoint, false);
@@ -1053,7 +1107,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v20') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v20 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v20.1') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v20.1 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

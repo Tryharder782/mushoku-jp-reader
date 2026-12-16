@@ -23,7 +23,7 @@ import {
   exportFullBackup,
   importFullBackup
 } from './db.js';
-import { checkpointSession, checkpointObservations, scheduleCheckpoint, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint, selectFuriganaProbes, pickNextSceneProbeParagraph, summarizeSceneProbes } from './practice.js';
+import { checkpointSession, checkpointObservations, checkpointRetryDelays, scheduleCheckpoint, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint, selectFuriganaProbes, pickNextSceneProbeParagraph, sceneProbeHistory, summarizeSceneProbes } from './practice.js';
 import { DictionaryStore } from './dict.js';
 import { importBookFile } from './importer.js';
 import {
@@ -46,7 +46,7 @@ import {
   checkReading, readingCue, studyCard,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
-  buildSrsReviewDeck
+  buildSrsReviewDeck, readScopeFor
 } from './study-engine.js';
 import {
   formatRuGloss,
@@ -78,7 +78,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v20';
+const draftKey = 'mt-reader-quiz-v20.1';
 function getDraft(mode) {
   try {
     const q = JSON.parse(localStorage.getItem(draftKey + mode));
@@ -493,6 +493,10 @@ function renderPartBar() {
   });
 }
 
+function practiceSettings() {
+  return {...settings, readScope:readScopeFor(partProgressMap,settings.readParagraphs)};
+}
+
 function renderPartCheckpoint() {
   const box = $('#reader-part-checkpoint');
   if (!box) return;
@@ -508,7 +512,7 @@ function renderPartCheckpoint() {
   const includeExternal = Boolean(settings.includeExternalInCheckpoint);
   const deck = checkpointSession(buildPartQuizDeck({
     chapter: currentChapter, part, dict, kanjiStates,
-    settings: { ...settings, checkpointOnly: true, includeExternalInCheckpoint: includeExternal, checkpointMode: cpMode },
+    settings: { ...practiceSettings(), checkpointOnly: true, includeExternalInCheckpoint: includeExternal, checkpointMode: cpMode },
     studyStep
   }), { ...settings, checkpointMode: cpMode }, kanjiStates, studyStep);
   checkpointDeck = deck;
@@ -853,6 +857,7 @@ function revealProbeSpan(tokEl, { markHint = false } = {}) {
   const tok = currentChapter.paragraphs[pIdx]?.t?.[tIdx];
   if (!tok) return;
   if (markHint) noteLookup(tokEl);
+  else rememberExposure(tok);
   const entry = tok.d ? dict.getEntry(tok.d) : null;
   const wState = wordStates.get(tokEl.dataset.wKey);
   renderTokenContent(tokEl, tok, entry, wState, null);
@@ -1917,6 +1922,8 @@ function openPartQuiz() {
   activeSceneProbe = null;
   const part = currentChapterParts[currentPartIdx];
   if (resumeQuiz('part')) return;
+  // Refresh only before a new attempt. A resumed draft keeps its original queue.
+  renderPartCheckpoint();
   const deck = checkpointDeck;
   if (!deck.questions.length) {
     alert('В этой части нет новых кандзи для проверки!');
@@ -1957,7 +1964,7 @@ function openSrsQuiz() {
     : undefined;
   const deck = shortSession(buildSrsReviewDeck({
     dict, kanjiStates, limit: sessionSize(settings) || kanjiStates.size, studyStep,
-    settings: { ...settings, ...(maxReadPara !== undefined ? { maxReadPara } : {}) }
+    settings: { ...practiceSettings(), ...(maxReadPara !== undefined ? { maxReadPara } : {}) }
   }), settings, kanjiStates, studyStep);
   if (!deck.questions.length) {
     alert('Нет кандзи к повторению прямо сейчас!');
@@ -1988,7 +1995,7 @@ async function finishQuiz() {
   const summaryResults = [];
   let cleanCount = 0;
 
-  let failedNewCount = 0;
+  const delayFor = checkpointRetryDelays();
   for (const [ch, st] of Object.entries(activeQuiz.stats)) {
     if (st.skippedAs) {
       summaryResults.push({ ch, outcome: st.skippedAs, isReview: st.isReview, record: kanjiStates.get(ch) });
@@ -1997,9 +2004,7 @@ async function finishQuiz() {
     const observations = checkpointObservations(activeQuiz.queue.filter(q=>!q.disputed),ch);
     if (!observations.length) continue;
     const prev = kanjiStates.get(ch) || { ch, srsBox: 0, reps: 0, lapses: 0 };
-    const hasHardMiss = observations.some((o) => !o.assisted && !o.correct && !o.partial && !o.uncertain);
-    if (hasHardMiss) failedNewCount++;
-    const retryDelayHours = !hasHardMiss || failedNewCount <= 2 ? 6 : (failedNewCount === 3 ? 24 : 48);
+    const retryDelayHours = delayFor(observations);
     const {updated,cleanPass,neutral} = scheduleCheckpoint(prev,observations,{
       studyStep:quizStep,chapterId:activeQuiz.chapterId || prev.firstChapterId || '',
       partStart:activeQuiz.partSpan?.start,now,retryDelayHours
@@ -2035,7 +2040,7 @@ async function finishQuiz() {
     if (old?.reading && q.wordReading && old.reading !== q.wordReading) continue;
     if (old?.status === 'ignore' || (q.isCorrect && old?.status === 'known')) continue;
     // A checkpoint credits its kanji directly. Do not create two extra word tasks on every success.
-    if (q.targets && q.isCorrect && !old) continue;
+    if (q.targets && !old && (q.isCorrect || readingResults(q).some(hit=>hit.uncertain))) continue;
     const pIdx = q.fromNovel && currentChapter?.id === activeQuiz.chapterId
       ? currentChapter.paragraphs.findIndex((p,i) => i >= activeQuiz.partSpan.start && i < activeQuiz.partSpan.end &&
         p.t.some(t => t.s.includes(q.word))) : -1;
@@ -2620,7 +2625,7 @@ function renderStudyView() {
   }
 
   if (studyTab === 'cards') {
-    const srsDeck = buildSrsReviewDeck({ dict, kanjiStates, limit: 0, studyStep, settings });
+    const srsDeck = buildSrsReviewDeck({ dict, kanjiStates, limit: 0, studyStep, settings:practiceSettings() });
     const learningKanjiCount = [...kanjiStates.values()].filter((k) => k.status === 'learning').length;
     const dueKanjiCount = srsDeck.totalDue;
     const waiting = [...kanjiStates.values()].filter(k => k.status === 'learning' && k.pending).length;
@@ -2773,7 +2778,7 @@ function watchReading(container,chapter) {
       clearTimeout(timers.get(target));
       if (!isIntersecting) continue;
       timers.set(target,setTimeout(() => {
-        if (!target.isConnected || document.hidden || activeQuiz ||
+        if (!target.isConnected || document.hidden || activeQuiz || activeSceneProbe ||
           !$('#view-reader').classList.contains('active') || currentChapter !== chapter) return;
         const d = new Date();
         const day = [d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
@@ -2781,6 +2786,8 @@ function watchReading(container,chapter) {
         const viewed = settings.viewed;
         const index = Number(target.dataset.pIdx);
         const id = chapter.id + ':' + index;
+        const history = settings.readParagraphs ||= {};
+        (history[chapter.id] ||= {})[index] = true;
         if (viewed.paragraphs[id]) return;
         viewed.paragraphs[id] = true;
         const counts = settings.seenWords ||= {};
@@ -2873,11 +2880,17 @@ function openSceneProbe() {
   if (!currentChapter) return;
   const part = currentChapterParts[currentPartIdx];
   const anchor = Math.max(part?.start ?? 0, (scrollMap[currentChapter.id]?.paraIdx ?? 0) + 1);
-  const picked = pickNextSceneProbeParagraph(currentChapter, anchor, new Set());
-  if (!picked) {
-    alert('В этой главе нет подходящего абзаца с кандзи для пробы.');
-    return;
+  const history = sceneProbeHistory(settings,currentChapter.id);
+  const used = new Set([...history, ...(practiceSettings().readScope.get(currentChapter.id) || [])]);
+  let picked = pickNextSceneProbeParagraph(currentChapter, anchor, used);
+  let repeat = false;
+  if (!picked && confirm('Новых подходящих абзацев впереди нет. Повторить абзац этой главы без зачёта в статистику?')) {
+    repeat = true;
+    used.clear();
+    picked = pickNextSceneProbeParagraph(currentChapter, 0, used);
+    if (!picked) alert('В этой главе нет подходящего абзаца с кандзи.');
   }
+  if (!picked) return;
   activeQuiz = null;
   activeSceneProbe = {
     chapterId: currentChapter.id,
@@ -2889,7 +2902,7 @@ function openSceneProbe() {
     selectedTok: null,
     score: null,
     causes: new Set(),
-    usedParaIndices: new Set([picked.pIdx])
+    repeat, usedParaIndices: used.add(picked.pIdx)
   };
   renderSceneProbeModal();
 }
@@ -2921,7 +2934,7 @@ function renderSceneProbeModal() {
     <div class="quiz-shell">
       <div class="quiz-top">
         <div class="quiz-top-meta">
-          <div class="quiz-title">Проба нового абзаца · ¶${probe.pIdx + 1}</div>
+          <div class="quiz-title">${probe.repeat ? 'Повтор абзаца' : 'Проба нового абзаца'} · ¶${probe.pIdx + 1}</div>
           <div class="muted-sm">${isReview ? 'Разбор с фуриганой · нажми на слово для подсказки' : 'Чистый текст без фуриганы · отметь трудные слова'}</div>
         </div>
         <button type="button" class="sheet-close-btn" id="btn-quiz-close" aria-label="Закрыть">✕</button>
@@ -2950,7 +2963,7 @@ function renderSceneProbeModal() {
       </div>
       <div class="quiz-footer">
         ${isReview
-          ? `<button type="button" class="primary-btn" id="btn-save-scene-probe" ${probe.score === null ? 'disabled' : ''}>Сохранить пробу</button>`
+          ? `<button type="button" class="primary-btn" id="btn-save-scene-probe" ${probe.score === null ? 'disabled' : ''}>${probe.repeat ? 'Завершить повтор' : 'Сохранить пробу'}</button>`
           : `<button type="button" class="primary-btn" id="btn-reveal-scene-probe">Раскрыть чтение и разбор</button>`}
       </div>
     </div>
@@ -2975,7 +2988,10 @@ function renderSceneProbeModal() {
   $('#btn-probe-another')?.addEventListener('click', () => {
     if (!currentChapter) return;
     const next = pickNextSceneProbeParagraph(currentChapter, probe.pIdx + 1, probe.usedParaIndices);
-    if (!next) return;
+    if (!next) {
+      alert('Дальше нет подходящих абзацев. Можно закончить текущую пробу.');
+      return;
+    }
     probe.pIdx = next.pIdx;
     probe.para = next.para;
     probe.marks = new Set();
@@ -2985,6 +3001,8 @@ function renderSceneProbeModal() {
   });
   $('#btn-reveal-scene-probe')?.addEventListener('click', () => {
     probe.phase = 'review';
+    for (const tok of probe.para.t) if (tok.r && hasKanji(tok.s)) rememberExposure(tok);
+    saveSettings(settings);
     probe.selectedTok = null;
     renderSceneProbeModal();
   });
@@ -3003,7 +3021,12 @@ function renderSceneProbeModal() {
     };
   });
   $('#btn-save-scene-probe')?.addEventListener('click', async () => {
-    if (probe.score === null) return;
+    if (probe.score === null || probe.saving) return;
+    probe.saving = true;
+    if (probe.repeat) { closeQuizModal(); return; }
+    const history = sceneProbeHistory(settings,probe.chapterId);
+    history.add(probe.pIdx);
+    (settings.probedParagraphs ||= {})[probe.chapterId] = [...history];
     const now = new Date();
     const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
     for (const tIdx of probe.marks) {
@@ -3095,19 +3118,24 @@ function hintKey(tok,entry) {
   return getWordKey(tok,entry) + ':' + (tok.b ? entry?.r : tok.r);
 }
 
+function rememberExposure(tok) {
+  remember(settings,tok.b || tok.s);
+  if (tok.b) remember(settings,tok.s);
+  for (const ch of extractKanjiChars(tok.s)) remember(settings,null,ch);
+}
+
 function noteLookup(span) {
   const tok = currentChapter.paragraphs[+span.dataset.pIdx].t[+span.dataset.tIdx];
   const entry = tok.d ? dict.getEntry(tok.d) : null;
   if (!hasKanji(tok.s)) return;
   const surface = tok.b || tok.s;
-  remember(settings,surface);
-  remember(settings,tok.s);
-  for (const ch of extractKanjiChars(tok.s)) remember(settings,null,ch);
+  rememberExposure(tok);
   if (span.querySelector('rt') || !tok.r || tok.uncertain) { saveSettings(settings); return; }
   const hints = settings.hints ||= {};
   const key = hintKey(tok, entry);
   const prev = hints[key];
-  hints[key] = {surface, count:(prev?.count || 0)+1, last:Date.now()};
+  hints[key] = {surface, form:tok.s, count:(prev?.count || 0)+1, last:Date.now()};
+  if (!activeQuiz && !quickMarkMode && !getDraft('part')) renderPartCheckpoint();
   record(settings,'hints',false);
   saveSettings(settings);
 }
@@ -3207,6 +3235,7 @@ function wireEvents() {
           revealProbeSpan(sp, { markHint: false });
         }
         pEl.querySelector('.para-ruby-btn')?.remove();
+        saveSettings(settings);
       }
       return;
     }
@@ -3406,6 +3435,7 @@ function wireEvents() {
   if ($('#set-include-external')) {
     $('#set-include-external').onchange = (e) => {
       settings.includeExternalInCheckpoint = e.target.checked;
+      try { localStorage.removeItem(draftKey + 'srs'); } catch {}
       try { localStorage.removeItem(draftKey + 'part'); } catch {}
       saveSettings(settings);
       renderPartCheckpoint();
