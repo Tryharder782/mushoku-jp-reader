@@ -1,4 +1,4 @@
-import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession, selectFuriganaProbes, pickNextSceneProbeParagraph, summarizeSceneProbes } from '../app/js/practice.js';
+import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession, selectFuriganaProbes, pickNextSceneProbeParagraph, summarizeSceneProbes, extendedPartSession, extractReadObstacles, makeStudyEvent, summarizeIndependentReading, summarizeQuizOutcomeLine } from '../app/js/practice.js';
 import { DEFAULT_SETTINGS } from '../app/js/db.js';
 import { studyEvidence, studyCard, spokenForm, checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
@@ -1038,6 +1038,71 @@ async function main() {
   assert.deepEqual({ count: probeSummary.count, avgScore: probeSummary.avgScore, topCause: probeSummary.topCause, todayDone: probeSummary.todayDone },
     { count: 2, avgScore: 1.5, topCause: 'Чтение кандзи', todayDone: 1 });
   console.log('✓ v20 P1 (06-11) short checkpoint, delayed reviews, kana-first, novel-only source, furigana & scene probes verified.');
+
+  // v21 P2 (16-20): extended pass & 3-bucket breakdown, accurate chapterPlan & obstacles, grammar hints, post-attempt audio flag & study analytics
+  assert.equal(DEFAULT_SETTINGS.enableAudioAfterAttempt, true);
+  assert(shortP1.targetBreakdown, 'P2·16 shortCheckpointSession must include targetBreakdown');
+  const bdAll = [...shortP1.targetBreakdown.tested, ...shortP1.targetBreakdown.seenOnly, ...shortP1.targetBreakdown.unreliable];
+  assert.equal(new Set(bdAll).size, bdAll.length, 'P2·16 targetBreakdown buckets must be disjoint');
+  assert.deepEqual(new Set(bdAll), new Set(strictP1Deck.targetKanji), 'P2·16 targetBreakdown must partition all part target kanji');
+  const extP1 = extendedPartSession(strictP1Deck, { ...DEFAULT_SETTINGS }, new Map(), 0, new Set(shortP1.targetKanji));
+  assert.equal(extP1.mode, 'extended');
+  assert(extP1.targetKanji.every((c) => !shortP1.targetKanji.includes(c)), 'P2·16 extendedPartSession must not repeat already tested kanji');
+  if (shortP1.targetBreakdown.seenOnly.length > 0) {
+    assert(extP1.questions.length > 0 && extP1.targetKanji.length > 0, 'P2·16 extendedPartSession must cover remaining seenOnly targets');
+  }
+
+  for (const meta of manifest.chapters) {
+    const chObj = JSON.parse(fs.readFileSync(path.join(DIST, `data/chapters/${meta.id}.json`), 'utf8'));
+    const keyFn = (tok, ent) => ent?.id || 's:' + (tok.b || tok.s);
+    const p0 = chapterPlan(chObj, store, new Map(), keyFn);
+    assert(p0.top.every((x) => Boolean(x.ru)), `P2·17 ${meta.id} chapterPlan.top must not contain empty glosses`);
+    const pKnown = chapterPlan(chObj, store, new Map(p0.top.map((t) => [t.id, { ...t, status: 'known' }])), keyFn);
+    const pSkills = chapterPlan(chObj, store, new Map(p0.top.map((t) => [t.id, {
+      ...t, status: 'learning', skills: { reading: { streak: 2 }, meaning: { streak: 2 } }
+    }])), keyFn);
+    assert.equal(pKnown.before, p0.after, `P2·17 ${meta.id} manual known coverage mismatch`);
+    assert.equal(pSkills.before, p0.after, `P2·17 ${meta.id} 2-skill mastery coverage mismatch`);
+  }
+
+  const obstacles = extractReadObstacles({
+    hints: { h1: { surface: '教室', count: 2, last: now20 } }
+  }, new Map([['研', { ch: '研', openReviews: [{ word: '研究棟', wordReading: 'けんきゅうとう', due: now20 - 1000 }] }]]),
+  new Map([['w1', { id: 'w1', surface: '男女', reading: 'だんじょ', status: 'learning', skills: { reading: { misses: 2 }, meaning: { misses: 0 } } }]]),
+  { limit: 3, now: now20 });
+  assert.deepEqual(obstacles.map((x) => x.surface), ['研究棟', '男女', '教室'], 'P2·17 extractReadObstacles must rank openReviews > word misses > hints');
+
+  const gMulti = grammarHint({ s: '行かなければ', b: '行く' }, { t: [{ s: '行かなければ', b: '行く' }, { s: 'いけない' }] }, 0);
+  assert(gMulti.construction.includes('なければ') && gMulti.withoutEnding, 'P2·18 grammarHint must explain multi-token 〜なければいけない');
+  const gPass = grammarHint({ s: '叩かれた', b: '叩く' });
+  const gNegPast = grammarHint({ s: '笑えなかった', b: '笑う' });
+  assert(gPass.note && gPass.withoutEnding && gNegPast.note && gNegPast.withoutEnding, 'P2·18 passive and past-negative must return note + withoutEnding');
+
+  const clampEv = makeStudyEvent({ kind: 'quiz_answer', partIdx: 0, result: false, ms: 999999 }, now20);
+  assert.equal(clampEv.ms, 180000);
+  assert.equal(clampEv.partIdx, 0);
+  assert.equal(clampEv.result, false);
+  const tLog = [
+    makeStudyEvent({ kind: 'lookup', word: '研究棟', kanji: '研', result: false }, now20 - 2 * day),
+    makeStudyEvent({ kind: 'quiz_answer', word: '研究棟', kanji: '研', isRetry: true, assisted: false, result: true }, now20 - 2 * day + 60000),
+    makeStudyEvent({ kind: 'quiz_answer', word: '研究棟', kanji: '研', isReturn: true, assisted: false, result: true, ms: 3200 }, now20 - day),
+    makeStudyEvent({ kind: 'quiz_answer', word: '男女', kanji: '男', result: false }, now20 - 2 * day),
+    makeStudyEvent({ kind: 'quiz_answer', word: '男女', kanji: '男', isReturn: true, assisted: true, result: true }, now20 - day),
+    makeStudyEvent({ kind: 'kana_check', word: '男女', result: true }, now20 - day),
+    makeStudyEvent({ kind: 'audio_play', word: '研究棟', reading: 'けんきゅうとう' }, now20 - day)
+  ];
+  const indepSum = summarizeIndependentReading(tLog, new Map([['魔', { ch: '魔', openReviews: [{ word: '魔法', due: now20 }] }]]), { windowDays: 7, now: now20 });
+  assert.equal(indepSum.independentHits, 1, 'P2·20 must count clean delayed return as independent');
+  assert.equal(indepSum.withHelp, 1, 'P2·20 must not count assisted return as independent');
+  assert.equal(indepSum.pendingReturn, 1, 'P2·20 must track openReviews awaiting return');
+  assert.equal(indepSum.kanaRecognizedHits, 1);
+  assert.equal(indepSum.audioPlays, 1);
+  const outLine = summarizeQuizOutcomeLine([
+    { source: 'srs', answered: true, isCorrect: true, word: '研究棟', ch: '研' },
+    { source: 'srs', answered: true, isCorrect: true, assisted: true, word: '男女', ch: '男' }
+  ], new Map(), tLog, now20);
+  assert(outLine.includes('1 сам без помощи') && outLine.includes('1 с подсказкой'), `P2·20 unexpected outcome line: ${outLine}`);
+  console.log('✓ v21 P2 (16-20) extended session, chapterPlan accuracy, grammar hints, audio pref & analytics verified.');
   let partsChecked = 0;
   const readings = {一件:'いっけん', 一歩:'いっぽ', 被告人:'ひこくにん', 王都:'おうと'};
   for (const meta of manifest.chapters) {
@@ -1053,7 +1118,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v20') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v20 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

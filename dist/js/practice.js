@@ -118,7 +118,7 @@ export function gapFor(card) {
 }
 
 export function chapterPlan(chapter, dict, words, keyOf) {
-  const counts = new Map();
+  const byId = new Map();
   let total = 0, mastered = 0;
   for (const para of chapter.paragraphs) for (const t of para.t) {
     if (t.p || t.g || !t.d || !/\p{Script=Han}/u.test(t.s)) continue;
@@ -127,43 +127,158 @@ export function chapterPlan(chapter, dict, words, keyOf) {
     const state = words.get(id);
     const reading = t.r || (!t.b && e?.r);
     const ev = dict.novelHistory ? studyEvidence(t.s,reading,dict) : {gloss:e?.ru?.[0]};
-    if (!ev) continue;
-    if (t.uncertain || !reading || !e?.ru?.[0] || e.pos === 'pn' || state?.status === 'ignore') continue;
+    if (!ev?.gloss) continue;
+    if (t.uncertain || !reading || e?.pos === 'pn' || state?.status === 'ignore') continue;
+    const matchReading = (t.b && e?.r) ? e.r : reading;
+    const matchSurface = (t.b && /\p{Script=Han}/u.test(t.b)) ? t.b : t.s;
     total++;
-    if ((!state?.reading || state.reading === reading) && (state?.status === 'known' ||
+    const sameRead = !state?.reading || state.reading === matchReading;
+    if (sameRead && (state?.status === 'known' ||
         (state?.skills?.reading?.streak >= 2 && state?.skills?.meaning?.streak >= 2))) {
       mastered++;
       continue;
     }
-    if (state?.status === 'known') continue;
-    if (!counts.has(id)) counts.set(id, { id, surface:t.s, reading, ru:ev.gloss, count:0 });
-    counts.get(id).count++;
+    if (sameRead && state?.status === 'known') continue;
+    let rMap = byId.get(id);
+    if (!rMap) { rMap = new Map(); byId.set(id, rMap); }
+    let rec = rMap.get(matchReading);
+    if (!rec) {
+      rec = { id, surface: matchSurface, reading: matchReading, ru: ev.gloss, count: 0 };
+      rMap.set(matchReading, rec);
+    }
+    rec.count++;
   }
-  const list = [...counts.values()].sort((a,b) => b.count - a.count);
+  const list = [...byId.values()]
+    .map((rMap) => [...rMap.values()].sort((a, b) => b.count - a.count)[0])
+    .filter(Boolean)
+    .sort((a, b) => b.count - a.count);
   const top = list.slice(0,10);
   const pct = n => total ? (100*n/total).toFixed(1) : '0';
   return { total, mastered, top, unknown:list.length, repeated:list.filter(x => x.count > 1).length,
     before:pct(mastered), after:pct(mastered + top.reduce((n,x) => n+x.count,0)) };
 }
 
-export function grammarHint(tok) {
-  const s = tok.s;
-  const chain = (tok.rs || []).slice().reverse();
+export function extractReadObstacles(settings = {}, kanjiStates = new Map(), wordStates = new Map(), { limit = 3, now = Date.now() } = {}) {
+  const bySurface = new Map();
+  const put = (item) => {
+    if (!item?.surface) return;
+    const prev = bySurface.get(item.surface);
+    if (!prev || item.weight > prev.weight) {
+      bySurface.set(item.surface, { ...prev, ...item, count: Math.max(prev?.count || 1, item.count || 1) });
+    }
+  };
+  for (const st of kanjiStates?.values?.() || []) {
+    for (const o of st?.openReviews || []) {
+      if (!o?.word) continue;
+      const daysOverdue = o.due && now > o.due ? Math.min(7, (now - o.due) / 86400000) : 0;
+      put({
+        surface: o.word,
+        reading: o.wordReading || o.reading || '',
+        reason: 'ошибка в тесте',
+        count: 1,
+        kanji: st.ch,
+        wordId: '',
+        weight: 100 + daysOverdue * 5
+      });
+    }
+  }
+  for (const ws of wordStates?.values?.() || []) {
+    if (!ws || ws.status === 'known' || ws.status === 'ignore') continue;
+    const misses = Number(ws.skills?.reading?.misses || 0) + Number(ws.skills?.meaning?.misses || 0);
+    if (misses <= 0) continue;
+    put({
+      surface: ws.surface || ws.id,
+      reading: ws.reading || '',
+      reason: `ошибок в слове: ${misses}`,
+      count: misses,
+      kanji: '',
+      wordId: ws.id,
+      weight: 60 + misses * 15
+    });
+  }
+  for (const h of Object.values(settings.hints || {})) {
+    if (!h?.surface) continue;
+    const ageDays = h.last ? Math.max(0, (now - h.last) / 86400000) : 0;
+    if (ageDays > 14 && (h.count || 0) < 2) continue;
+    put({
+      surface: h.surface,
+      reading: '',
+      reason: `подсмотрено ×${h.count || 1}`,
+      count: h.count || 1,
+      kanji: '',
+      wordId: '',
+      weight: 25 + (h.count || 1) * 20 - Math.min(20, ageDays)
+    });
+  }
+  return [...bySurface.values()]
+    .sort((a, b) => b.weight - a.weight || b.count - a.count)
+    .slice(0, limit)
+    .map(({ weight, ...rest }) => rest);
+}
+
+export function grammarHint(tok, para = null, tIdx = -1) {
+  const s = tok?.s || '';
+  const chain = (tok?.rs || []).slice().reverse();
   let form = '';
   let note = '';
-  const m = s.match(/^(.+[てで])(いる|いた|います|いない|いました|しまう|しまった|おく|みる|くる|いく)$/);
-  if (m && tok.b) {
+  let construction = '';
+  let withoutEnding = '';
+  const m = s.match(/^(.+[てで])(いる|いた|います|いない|いました|しまう|しまった|おく|おいた|みる|みた|くる|きた|いく|いった|ほしい|もらう|もらった|くれる|くれた|あげる|あげた)$/);
+  if (m && tok?.b) {
     form = [tok.b, m[1], s].join(' → ');
+    construction = '〜' + (m[1].endsWith('で') ? 'で' : 'て') + m[2];
     note = 'Форма на て／で + ' + m[2] + '. ' +
       (/^い(る|た|ま|な)/.test(m[2]) ? 'Действие в процессе или состояние после него.' :
       m[2].startsWith('しま') ? 'Завершение действия, иногда с оттенком сожаления.' :
-      m[2] === 'おく' ? 'Сделать заранее.' : m[2] === 'みる' ? 'Попробовать сделать.' :
-      'Направление или развитие действия.');
-  } else if (tok.b && chain.length) {
+      m[2].startsWith('お') ? 'Сделать заранее, подготовить.' :
+      m[2].startsWith('み') ? 'Попробовать сделать.' :
+      m[2].startsWith('ほしい') ? 'Желание, чтобы кто-то другой это сделал.' :
+      /^(もら|くれ|あげ)/.test(m[2]) ? 'Направленность действия/услуги от одного лица к другому.' :
+      'Направление или развитие действия во времени.');
+    withoutEnding = `Без «${m[2]}» остаётся базовая форма «${tok.b}» (само действие без оттенка длительности/завершения/направленности).`;
+  } else if (tok?.b && chain.length) {
     form = tok.b + ' → ' + s;
     note = chain.join(' → ');
   }
-  if (!note && !tok.b) note = ({
+
+  if (para?.t && tIdx >= 0) {
+    const next1 = para.t[tIdx + 1]?.s || '';
+    const next2 = para.t[tIdx + 2]?.s || '';
+    const combo2 = s + next1;
+    const combo3 = combo2 + next2;
+    if (!construction && tok?.b && /なければ$/.test(s) && /^(いけない|ならない|なりません|いけません)/.test(next1)) {
+      construction = '〜なければ' + next1;
+      form ||= `${tok.b} → ${s} + ${next1}`;
+      note = 'Конструкция долженствования: «нужно / необходимо сделать».';
+      withoutEnding = `Без «${construction}» остаётся нейтральное значение «${tok.b}» без обязательности.`;
+    } else if (!construction && tok?.b && /[てで]$/.test(s) && /^(いる|いた|いない|います|しまう|しまった|おく|みる|くる|いく|ほしい|もらう|くれる|あげる)$/.test(next1)) {
+      construction = '〜' + s.slice(-1) + next1;
+      form ||= `${tok.b} → ${s} + ${next1}`;
+      note = /^い/.test(next1) ? 'Действие в процессе или сохраняющийся результат.' :
+        next1.startsWith('しま') ? 'Завершение действия или оттенок сожаления.' :
+        next1 === 'おく' ? 'Сделать заранее.' :
+        next1 === 'みる' ? 'Попробовать сделать.' :
+        'Развитие или направленность действия.';
+      withoutEnding = `Без «${next1}» остаётся базовое действие «${tok.b}».`;
+    } else if (!construction && /^(かも)$/.test(next1) && /^しれ/.test(next2)) {
+      construction = '〜かもしれない';
+      form ||= `${tok.b || s} + かもしれない`;
+      note = 'Вероятность: «возможно / может быть».';
+      withoutEnding = `Без «かもしれない» фраза звучит как прямое утверждение «${tok.b || s}», а не предположение.`;
+    } else if (!construction && /^(よう|おう)$/.test(next1) && next2 === 'と' && /^す/.test(para.t[tIdx + 3]?.s || '')) {
+      construction = '〜ようとする';
+      form ||= `${tok.b || s} + ようとする`;
+      note = 'Попытка или намерение совершить действие.';
+      withoutEnding = `Без «ようとする» остаётся сам факт «${tok.b || s}», без оттенка попытки.`;
+    } else if (!construction && tok?.b && /[てで]$/.test(s) && next1 === 'も' && /^(いい|よい|構わない)/.test(next2)) {
+      construction = '〜てもいい';
+      form ||= `${tok.b} → ${combo3}`;
+      note = 'Разрешение или допущение: «можно / даже если».';
+      withoutEnding = `Без «てもいい» нет оттенка разрешения для «${tok.b}».`;
+    }
+  }
+
+  if (!note && !tok?.b) note = ({
     は: 'Тема или противопоставление. Как частица читается わ.',
     が: 'Возможные роли — подлежащее, выделение или связь двух частей со значением «но».',
     を: 'Обычно прямое дополнение, также путь движения. Читается お.',
@@ -171,15 +286,97 @@ export function grammarHint(tok) {
     で: 'Место действия, средство или форма связки.',
     の: 'Связь существительных, номинализация или субъект внутри определения.',
     と: 'Цитата, совместность, перечисление или условие.',
-    へ: 'Направление. Как частица читается え.'
-  })[s];
-  if (!note && tok.b) {
-    if (s.endsWith('ない')) note = 'Отрицательная форма.';
-    else if (s.endsWith('ます')) note = 'Вежливая форма.';
-    else if (s.endsWith('たい')) note = 'Желание совершить действие.';
-    else if (/[っん]$/.test(s)) note = 'Основа с изменением звука перед следующим окончанием.';
+    へ: 'Направление. Как частица читается え.',
+    も: 'Присоединение: «тоже, также, даже».',
+    から: 'Причина («так как») или исходная точка («от»).',
+    まで: 'Предел во времени или пространстве («до»).',
+    ので: 'Объективная причина («поскольку»).',
+    のに: 'Уступка / обманутое ожидание («хотя, несмотря на»).',
+    けど: 'Разговорный союз: «но, хотя, а...».',
+    けれど: 'Союз «но, хотя».'
+  })[s] || '';
+
+  if (tok?.b && (!note || !withoutEnding)) {
+    let extraNote = '';
+    if (/(かった|くなかった)$/.test(s)) {
+      construction ||= '〜かった';
+      extraNote = s.endsWith('なかった') ? 'Прошедшее отрицание прилагательного/предиката.' : 'Прошедшее время на -かった (прилагательное или たい/ない).';
+      withoutEnding ||= `Без окончания времени форма сводится к настоящему виду «${tok.b}».`;
+    } else if (/(ながら)$/.test(s)) {
+      construction ||= '〜ながら';
+      extraNote = 'Одновременное действие: «делая это / в то же время».';
+      withoutEnding ||= `Без «ながら» действие «${tok.b}» не связано с параллельным фоном.`;
+    } else if (/(たら|だら)$/.test(s)) {
+      construction ||= '〜たら';
+      extraNote = 'Условное или временное значение: «если / когда сделает».';
+      withoutEnding ||= `Без «たら» «${tok.b}» остаётся фактом, а не условием.`;
+    } else if (/(れば|ば)$/.test(s) && s !== 'ことば') {
+      construction ||= '〜ば';
+      extraNote = 'Условная форма: «если / стоит только...».';
+      withoutEnding ||= `Без «ば» «${tok.b}» не выражает условие.`;
+    } else if (s.endsWith('ない') || s.endsWith('なかった')) {
+      construction ||= s.endsWith('なかった') ? '〜なかった' : '〜ない';
+      extraNote = s.endsWith('なかった') ? 'Прошедшая отрицательная форма («не делал»).' : 'Отрицательная форма («не...»).';
+      withoutEnding ||= `Без отрицания смысл меняется на утвердительный «${tok.b}».`;
+    } else if (/(ます|ました|ません|ましょう)$/.test(s)) {
+      construction ||= '〜ます';
+      extraNote = s.endsWith('ません') ? 'Вежливое отрицание.' : s.endsWith('ました') ? 'Вежливое прошедшее время.' : 'Вежливая форма.';
+      withoutEnding ||= `Без вежливого окончания остаётся нейтральная/разговорная основа «${tok.b}».`;
+    } else if (s.endsWith('たい') || s.endsWith('たかった')) {
+      construction ||= s.endsWith('たかった') ? '〜たかった' : '〜たい';
+      extraNote = 'Желание совершить действие («хочу / хотелось»).';
+      withoutEnding ||= `Без суффикса желания «${tok.b}» описывает само действие, а не желание.`;
+    } else if (/(られ|れた|れる|され|せた|せる)/.test(s) && s !== tok.b) {
+      construction ||= /(させ|せ)/.test(s) ? '〜させる' : '〜られる / страд.';
+      extraNote = /(させ|せ)/.test(s) ? 'Побудительный залог («заставить / позволить») или форма от нему же.' : 'Страдательный залог («подвергся действию») или потенциальная/вежливая форма.';
+      withoutEnding ||= `Без залогового суффикса «${tok.b}» описывает прямое действие субъекта.`;
+    } else if (/[てで]$/.test(s)) {
+      construction ||= 'форма на て／で';
+      extraNote = 'Соединительная форма (последовательность действий, причина или связка со вспомогательным глаголом).';
+      withoutEnding ||= `Без «て/で» «${tok.b}» не связывается со следующей частью фразы.`;
+    } else if (/[ただ]$/.test(s) && s !== tok.b) {
+      construction ||= '〜た / прош.';
+      extraNote = 'Прошедшее время или завершённый признак перед существительным.';
+      withoutEnding ||= `Без «た/だ» «${tok.b}» не сдвинуто в прошлое / завершённость.`;
+    } else if (/[っん]$/.test(s)) {
+      extraNote = 'Основа с изменением звука перед следующим окончанием.';
+    } else if (s !== tok.b) {
+      extraNote = 'Изменённая форма слова для связи в предложении.';
+    }
+    if (!note && extraNote) note = extraNote;
+    else if (!withoutEnding && tok?.b && s !== tok.b) {
+      withoutEnding = `Словарная основа: «${tok.b}» (без суффиксов наклонения, залога или времени).`;
+    }
   }
-  return { form, note };
+  return { form, note, construction, withoutEnding };
+}
+
+function classifyPartTargets(deck, testedList = []) {
+  const all = deck?.targetKanji || [];
+  const testedSet = new Set(testedList);
+  const validGroupChars = new Set();
+  for (const g of deck?.groups || []) {
+    if (Array.isArray(g.kanjiList) && new Set(g.kanjiList).size === g.kanjiList.length &&
+        g.kanjiBreakdown?.map((k) => k.reading).join('') === g.correct) {
+      for (const c of g.kanjiList) validGroupChars.add(c);
+    }
+  }
+  const partQuestionChars = new Set();
+  for (const q of deck?.questions || []) {
+    if (q.source !== 'part') continue;
+    if ((q.type === 'transfer_reading' || (q.type === 'meaning' && q.correct)) && q.ch) {
+      partQuestionChars.add(q.ch);
+    }
+  }
+  const tested = [];
+  const seenOnly = [];
+  const unreliable = [];
+  for (const ch of all) {
+    if (testedSet.has(ch)) tested.push(ch);
+    else if (validGroupChars.has(ch) || partQuestionChars.has(ch)) seenOnly.push(ch);
+    else unreliable.push(ch);
+  }
+  return { tested, seenOnly, unreliable };
 }
 
 // A checkpoint prioritizes new material. The separate SRS screen keeps its size limit.
@@ -316,20 +513,58 @@ function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 
   }
   const allPartTargets = deck.targetKanji || [];
   const untested = allPartTargets.filter((c) => !testedTargets.has(c));
+  const testedArr = allPartTargets.filter((c) => testedTargets.has(c));
 
   return {
     ...deck,
     questions,
-    targetKanji: allPartTargets.filter((c) => testedTargets.has(c)),
+    targetKanji: testedArr,
     deferred: [],
     untested,
     allPartTargets,
+    targetBreakdown: classifyPartTargets(deck, testedArr),
     reviewKanji: reviews.map((q) => q.ch),
     meaningCount: flex.length,
     readingCount: readings.length,
     compoundTypingCount: readings.filter((q) => q.source === 'compound').length,
     synthesisCount: 0,
     mode: 'short'
+  };
+}
+
+export function extendedPartSession(deck, settings = {}, states = new Map(), step = 0, excludeKanji = new Set()) {
+  const remaining = (deck?.targetKanji || []).filter((c) => !excludeKanji.has(c));
+  if (!remaining.length) {
+    return {
+      ...deck,
+      questions: [],
+      targetKanji: [],
+      deferred: [],
+      untested: [],
+      allPartTargets: deck?.targetKanji || [],
+      targetBreakdown: classifyPartTargets(deck, []),
+      reviewKanji: [],
+      meaningCount: 0,
+      readingCount: 0,
+      compoundTypingCount: 0,
+      synthesisCount: 0,
+      mode: 'extended'
+    };
+  }
+  const remSet = new Set(remaining);
+  const subDeck = {
+    ...deck,
+    targetKanji: remaining,
+    reviewKanji: [],
+    questions: (deck.questions || []).filter((q) => q.source === 'part' && remSet.has(q.ch)),
+    groups: (deck.groups || []).filter((g) => Array.isArray(g.kanjiList) && g.kanjiList.some((c) => remSet.has(c)))
+  };
+  const res = checkpointSession(subDeck, { ...settings, checkpointMode: 'full', reviewQuota: 0 }, states, step);
+  return {
+    ...res,
+    allPartTargets: deck.targetKanji || [],
+    targetBreakdown: classifyPartTargets(subDeck, res.targetKanji),
+    mode: 'extended'
   };
 }
 
@@ -390,9 +625,11 @@ export function checkpointSession(deck, settings = {}, states = new Map(), step 
     reviews.push(q);
     for (const c of q.transferWord) reserved.add(c);
   }
+  const testedFull = deck.targetKanji.filter(c => !deferred.includes(c));
   return {...deck, questions:[...meanings,...readings,...reviews],
-    targetKanji:deck.targetKanji.filter(c => !deferred.includes(c)), deferred,
+    targetKanji:testedFull, deferred,
     allPartTargets: deck.targetKanji,
+    targetBreakdown: classifyPartTargets(deck, testedFull),
     reviewKanji:reviews.map(q=>q.ch), meaningCount:meanings.length, readingCount:readings.length,
     compoundTypingCount:readings.filter(q=>q.source==='compound').length, synthesisCount:0, mode:'full'};
 }
@@ -600,4 +837,168 @@ export function summarizeSceneProbes(probes = [], now = new Date()) {
     todayDone,
     recent: list.slice(-5).reverse()
   };
+}
+
+export function makeStudyEvent(fields = {}, now = Date.now()) {
+  const ts = typeof fields.ts === 'number' ? fields.ts : now;
+  const d = new Date(ts);
+  const day = fields.day || [d.getFullYear(), d.getMonth() + 1, d.getDate()].join('-');
+  const rawMs = typeof fields.ms === 'number' && Number.isFinite(fields.ms) ? Math.round(fields.ms) : undefined;
+  const ms = rawMs !== undefined ? Math.max(0, Math.min(180000, rawMs)) : undefined;
+  const ev = { ts, day, kind: fields.kind || 'unknown' };
+  const keys = [
+    'chapterId', 'partIdx', 'mode', 'word', 'reading', 'kanji', 'skill',
+    'sourceOrigin', 'firstExposure', 'isReturn', 'isRetry', 'assisted', 'disputed', 'result', 'score', 'causes'
+  ];
+  for (const k of keys) {
+    if (fields[k] !== undefined && fields[k] !== '' && fields[k] !== null) {
+      ev[k] = fields[k];
+    }
+  }
+  if (ms !== undefined) ev.ms = ms;
+  return ev;
+}
+
+export function summarizeIndependentReading(events = [], kanjiStates = new Map(), { windowDays = 7, now = Date.now() } = {}) {
+  const list = Array.isArray(events) ? events : [];
+  const since = now - windowDays * 86400000;
+  const recent = list.filter((e) => e && (e.ts || 0) >= since);
+
+  const difficultFirstSeen = new Map();
+  const noteDifficult = (key, ts) => {
+    if (!key) return;
+    const prev = difficultFirstSeen.get(key);
+    if (prev === undefined || ts < prev) difficultFirstSeen.set(key, ts);
+  };
+
+  for (const st of kanjiStates?.values?.() || []) {
+    for (const o of st?.openReviews || []) {
+      const k = o?.word || st.ch;
+      noteDifficult(k, (o?.due || now) - 6 * 3600000);
+    }
+  }
+
+  for (const ev of list) {
+    const k = ev.word || ev.kanji;
+    if (!k) continue;
+    if (ev.kind === 'lookup' || ev.kind === 'probe_reveal') {
+      noteDifficult(k, ev.ts || 0);
+    } else if ((ev.kind === 'quiz_answer' || ev.kind === 'word_recall') && !ev.disputed && (ev.result === false || ev.result === 'unknown' || ev.result === 'partial' || ev.assisted)) {
+      noteDifficult(k, ev.ts || 0);
+    }
+  }
+
+  const returnOutcome = new Map();
+  let indepQuizHits = 0;
+  let indepQuizTotal = 0;
+  let msSum = 0;
+  let msCount = 0;
+  let kanaRecognizedHits = 0;
+  let kanaRecognizedTotal = 0;
+  let audioPlays = 0;
+
+  for (const ev of recent) {
+    if (ev.kind === 'kana_check') {
+      kanaRecognizedTotal++;
+      if (ev.result === true) kanaRecognizedHits++;
+      continue;
+    }
+    if (ev.kind === 'audio_play') {
+      audioPlays++;
+      continue;
+    }
+    if ((ev.kind === 'quiz_answer' || ev.kind === 'word_recall') && !ev.isRetry && !ev.disputed) {
+      if (!ev.assisted) {
+        indepQuizTotal++;
+        if (ev.result === true) indepQuizHits++;
+        if (typeof ev.ms === 'number' && ev.ms > 0) {
+          msSum += ev.ms;
+          msCount++;
+        }
+      }
+      const k = ev.word || ev.kanji;
+      const firstTs = k ? difficultFirstSeen.get(k) : undefined;
+      const isDelayedReturn = ev.isReturn || (firstTs !== undefined && (ev.ts || 0) > firstTs + 600000);
+      if (k && firstTs !== undefined && isDelayedReturn) {
+        if (ev.result === true && !ev.assisted) returnOutcome.set(k, 'independent');
+        else if (ev.assisted) returnOutcome.set(k, 'assisted');
+        else returnOutcome.set(k, 'open');
+      }
+    }
+  }
+
+  const recentDifficult = new Set();
+  for (const [k, ts] of difficultFirstSeen.entries()) {
+    if (ts >= since || returnOutcome.has(k)) recentDifficult.add(k);
+  }
+  for (const st of kanjiStates?.values?.() || []) {
+    for (const o of st?.openReviews || []) {
+      const k = o?.word || st.ch;
+      if (k) recentDifficult.add(k);
+    }
+  }
+
+  let independentHits = 0;
+  let withHelp = 0;
+  let stillOpen = 0;
+  let pendingReturn = 0;
+  for (const k of recentDifficult) {
+    const out = returnOutcome.get(k);
+    if (out === 'independent') independentHits++;
+    else if (out === 'assisted') withHelp++;
+    else if (out === 'open') stillOpen++;
+    else pendingReturn++;
+  }
+
+  return {
+    windowDays,
+    totalDifficult: recentDifficult.size,
+    independentHits,
+    withHelp,
+    stillOpen,
+    pendingReturn,
+    indepQuizHits,
+    indepQuizTotal,
+    avgResponseMs: msCount ? Math.round(msSum / msCount) : 0,
+    kanaRecognizedHits,
+    kanaRecognizedTotal,
+    audioPlays,
+    windowEvents: recent.length,
+    totalEvents: list.length
+  };
+}
+
+export function summarizeQuizOutcomeLine(queue = [], kanjiStates = new Map(), events = [], now = Date.now()) {
+  const firstTries = (queue || []).filter((q) => !q.isRetry && q.answered && !q.disputed);
+  if (!firstTries.length) return 'В этой проверке нет оцениваемых ответов.';
+
+  const priorDifficult = new Set();
+  for (const st of kanjiStates?.values?.() || []) {
+    for (const o of st?.openReviews || []) {
+      if (o?.word) priorDifficult.add(o.word);
+      if (st?.ch) priorDifficult.add(st.ch);
+    }
+  }
+  for (const ev of Array.isArray(events) ? events : []) {
+    if ((ev.kind === 'lookup' || ev.kind === 'probe_reveal' || ((ev.kind === 'quiz_answer' || ev.kind === 'word_recall') && ev.result !== true)) && (ev.word || ev.kanji)) {
+      if (ev.word) priorDifficult.add(ev.word);
+      if (ev.kanji) priorDifficult.add(ev.kanji);
+    }
+  }
+
+  const returnItems = firstTries.filter((q) => {
+    const w = q.word || q.transferWord || q.ch;
+    return q.source === 'srs' || q.exactRetry || priorDifficult.has(w) || (q.ch && priorDifficult.has(q.ch));
+  });
+
+  if (returnItems.length > 0) {
+    const clean = returnItems.filter((q) => q.isCorrect && !q.assisted).length;
+    const aided = returnItems.filter((q) => q.assisted).length;
+    const missed = returnItems.filter((q) => !q.isCorrect && !q.assisted).length;
+    return `Из ${returnItems.length} трудных: ${clean} сам без помощи · ${aided} с подсказкой · ${missed} пока на повторе`;
+  }
+
+  const cleanAll = firstTries.filter((q) => q.isCorrect && !q.assisted).length;
+  const queued = firstTries.filter((q) => !q.isCorrect && !q.assisted).length;
+  return `Самостоятельно с 1-й попытки: ${cleanAll} из ${firstTries.length}${queued ? ` · ${queued} в отложенный повтор` : ''}`;
 }

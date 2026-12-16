@@ -88,6 +88,7 @@ export const DEFAULT_SETTINGS = {
   checkpointMode: 'short', // 'short' | 'full'
   includeExternalInCheckpoint: false,
   tryBeforeFurigana: true,
+  enableAudioAfterAttempt: true,
   quizSize: 10,
   rubySize: 55,
   autoKnownOnQuizPass: true,
@@ -267,12 +268,31 @@ export async function deleteAiThread(key) {
   return txDelete('aiCache', key);
 }
 
+export async function getStudyLog() {
+  const list = await txGet('kv', 'studyLog');
+  return Array.isArray(list) ? list : [];
+}
+
+export async function appendStudyEvents(newEvents = [], maxItems = 10000) {
+  if (!Array.isArray(newEvents) || !newEvents.length) return getStudyLog();
+  const prev = await getStudyLog();
+  const combined = [...prev, ...newEvents];
+  const trimmed = combined.length > maxItems ? combined.slice(combined.length - maxItems) : combined;
+  await txPut('kv', trimmed, 'studyLog');
+  return trimmed;
+}
+
+export async function clearStudyLog() {
+  await txPut('kv', [], 'studyLog');
+}
+
 export async function exportFullBackup() {
-  const [settings, scrollMap, partProgress, studyStep, wordStates, kanjiStates, books, chapters] = await Promise.all([
+  const [settings, scrollMap, partProgress, studyStep, studyLog, wordStates, kanjiStates, books, chapters] = await Promise.all([
     loadSettings(),
     getScrollMap(),
     getPartProgressMap(),
     getStudyStep(),
+    getStudyLog(),
     txGetAll('wordState'),
     txGetAll('kanjiState'),
     txGetAll('books'),
@@ -285,6 +305,7 @@ export async function exportFullBackup() {
     scrollMap,
     partProgress,
     studyStep,
+    studyLog,
     wordStates,
     kanjiStates,
     books,
@@ -302,6 +323,7 @@ export async function importFullBackup(data) {
   if (data.scrollMap) await txPut('kv', data.scrollMap, 'scrollMap');
   if (data.partProgress) await txPut('kv', data.partProgress, 'partProgress');
   if (typeof data.studyStep === 'number') await txPut('kv', data.studyStep, 'studyStep');
+  if (Array.isArray(data.studyLog)) await txPut('kv', data.studyLog, 'studyLog');
   for (const w of data.wordStates || []) await txPut('wordState', w);
   for (const k of data.kanjiStates || []) await txPut('kanjiState', k);
   for (const b of data.books || []) await txPut('books', b);
