@@ -1101,6 +1101,37 @@ async function main() {
     { count: 2, avgScore: 1.5, topCause: 'Чтение кандзи', todayDone: 1 });
   console.log('✓ v20 P1 (06-11) short checkpoint, delayed reviews, kana-first, novel-only source, furigana & scene probes verified.');
 
+  // v21.3 — contextual readings and old records from the reader.
+  {
+    const {applyReadingReviews,automaticReadingWarning} = await import('../app/js/study-engine.js');
+    const occurrences = store.novelHistory.reviewed.filter(r=>r.word==='傍');
+    assert.equal(occurrences.length,9);
+    assert.equal(occurrences.filter(r=>r.reading==='そば').length,8);
+    assert.equal(occurrences.find(r=>r.phrase.includes('傍から見')).reading,'はた');
+    const para = ch218.paragraphs[263];
+    const tok = para.t.find(t=>t.s==='傍');
+    assert.equal(tok.r,'そば');
+    assert.equal(automaticReadingWarning(tok,store),'');
+    assert(automaticReadingWarning({s:'傍',r:'はた'},store));
+    assert.equal(automaticReadingWarning({s:'傍',r:'はた',author:true},store),'');
+    assert.equal(studyCard({surface:'傍',reading:'はた'},store),null);
+    assert(studyCard({surface:'傍',reading:'はた',sentence:'傍から見ていると'},store));
+    assert.equal(store.getEntry(tok.d).r,'そば');
+    assert.equal(studyEvidence('傍','そば',store).gloss,'рядом, возле');
+    const saved = {surface:'傍',reading:'はた',id:'2867582',chapterId:ch218.id,pIdx:263,
+      sentence:para.t.map(t=>t.s).join(''),skills:{reading:{reps:3}},status:'learning'};
+    const words = new Map([[saved.id,saved]]);
+    const old = {word:'傍',wordReading:'はた',reading:'はた',skill:'reading',phrase:'ずっと俺の傍にいてくれた',due:1};
+    const states = new Map([['傍',{openReviews:[old]}]]);
+    const aliases = applyReadingReviews(words,states,store);
+    assert.equal(aliases.get('傍|そば'),saved.id);
+    assert.equal(words.get(saved.id).reading,'そば');
+    assert.equal(words.get(saved.id).skills.reading.reps,3);
+    assert.equal(states.get('傍').openReviews[0].reading,'そば');
+    for (const [word,r] of [['隙','すき'],['夜中','よなか'],['物心','ものごころ'],['右腕','みぎうで'],['３日','みっか'],['間','あいだ'],['間','ま'],['側','がわ'],['側','そば']])
+      assert(studyEvidence(word,r,store)?.row,word+' '+r);
+    console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
+  }
   // v21.2 — intentional reader taps, no synthetic failure and no accidental reset.
   {
     const {lookupWordCard,mergeLookupWord} = await import('../app/js/study-engine.js');
@@ -1225,7 +1256,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.2') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.2 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.3') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.3 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

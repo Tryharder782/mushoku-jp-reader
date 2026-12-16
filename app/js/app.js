@@ -45,7 +45,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
-  checkReading, readingCue, studyCard, lookupWordCard, mergeLookupWord,
+  checkReading, readingCue, studyCard, automaticReadingWarning, applyReadingReviews, lookupWordCard, mergeLookupWord,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck, readScopeFor
@@ -60,6 +60,7 @@ import {
 const dict = new DictionaryStore();
 let settings = null;
 let wordStates = new Map();
+let reviewedAliases = new Map();
 let kanjiStates = new Map();
 let scrollMap = {};
 let partProgressMap = {};
@@ -81,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v21.1';
+const draftKey = 'mt-reader-quiz-v21.3';
 
 async function logStudyEvents(newEvents) {
   if (!Array.isArray(newEvents) || !newEvents.length) return;
@@ -260,9 +261,11 @@ function isHardWordToken(tok, entry) {
 
 function getWordKey(tok, entry) {
   const base = baseWordKey(tok,entry);
+  const alias = reviewedAliases.get(tok.s+'|'+tok.r);
+  if (alias && wordStates.has(alias) && !wordStates.has(base)) return alias;
   const variant = 'form:' + JSON.stringify([base,tok.s,tok.r || '']);
   const old = wordStates.get(base);
-  if (wordStates.has(variant) || (old?.fromLookup && old.status === 'learning' &&
+  if (wordStates.has(variant) || ((old?.reviewed || (old?.fromLookup && old.status === 'learning')) &&
       (old.surface !== tok.s || (old.reading && tok.r && old.reading !== tok.r)))) return variant;
   return base;
 }
@@ -1555,6 +1558,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   const grammar = grammarHint(tok, para, tIdx);
   const regKey = entry?.reg || (gl ? 'fantasy' : 'daily');
   const regMeta = REGISTER_META[regKey] || REGISTER_META.daily;
+  const warning = automaticReadingWarning(tok,dict);
   const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
 
   const pinnedMetaHtml = `
@@ -1562,7 +1566,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       <span class="insp-word-surf">${esc(dispKanji)}</span>
       ${dispRead && dispRead !== dispKanji ? `<span class="insp-word-read">${esc(dispRead)}</span>` : ''}
     </div>
-    ${tok.uncertain ? '<div class="diff-alert">Чтение требует проверки</div>' : ''}
+    ${warning ? '<div class="diff-alert">'+esc(warning)+'</div>' : ''}
     <div class="badge-row">
       ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
       ${entry ? `<span class="badge">${entry.c ? 'Частое' : 'Нечастое'}</span>` : ''}
@@ -2807,7 +2811,7 @@ function renderStudyView() {
       el.onclick = () => {
         const saved = wordStates.get(el.dataset.inspectWord);
         const e = dict.getEntry(el.dataset.inspectWord);
-        if (e && !saved?.fromLookup) inspectDictionaryEntry(e, null, { resetStack: true });
+        if (e && !saved?.fromLookup && !saved?.reviewed) inspectDictionaryEntry(e, null, { resetStack: true });
         else if (saved) inspectDictionaryEntry({ id: saved.id, k: [saved.surface], r: saved.reading,
           ru: [saved.ru || ''], reg: saved.reg }, dict.getGlossary(saved.surface), { resetStack: true });
       };
@@ -4026,6 +4030,7 @@ async function boot() {
     $('#boot-status').textContent = msg;
   });
 
+  reviewedAliases = applyReadingReviews(wordStates,kanjiStates,dict);
   wireEvents();
   try { await openChapterById(settings.lastChapterId || 'mt-218'); }
   catch (err) {

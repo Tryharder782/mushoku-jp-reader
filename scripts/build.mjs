@@ -4,7 +4,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import kuromoji from 'kuromoji';
-import { analyzeWordContext, formatRuGloss } from '../app/js/context-helper.js';
+import { reviewedReading, analyzeWordContext, formatRuGloss } from '../app/js/context-helper.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
   KANJI_RE,
@@ -1181,12 +1181,15 @@ async function main() {
       const idMatch = idiomAt(m.start);
       const gl = m.glossary ? glossaryMap.get(m.glossary) : glossaryMap.get(m.surf);
       const isLoreEntity = gl && (gl.category === 'Персонаж' || gl.category === 'Локация');
-      const entry = isLoreEntity ? null : pickDict(m.surf, m.basic, m.reading, m.pos, m.posDetail1);
+      const review = !m.forcedRuby && !isLoreEntity && reviewedReading(m.surf,text.slice(0,m.start),text.slice(m.end));
+      const exact = review && bySurface.get(m.surf)?.find(e=>e.k.includes(m.surf) && katakanaToHiragana(e.r) === review[0]);
+      const entry = isLoreEntity ? null : exact || pickDict(m.surf, m.basic, review?.[0] || m.reading, m.pos, m.posDetail1);
 
       const tok = { s: m.surf };
+      if (review) tok.reviewSense = review[1];
       const finalRead = m.forcedRuby
         ? m.forcedRuby
-        : (fixedReadings.get(m.surf) || m.reading || (entry ? katakanaToHiragana(entry.r) : ''));
+        : (review?.[0] || fixedReadings.get(m.surf) || m.reading || (entry ? katakanaToHiragana(entry.r) : ''));
 
       if (finalRead && (hasKanji(m.surf) || m.forcedRuby) && finalRead !== katakanaToHiragana(m.surf)) {
         tok.r = finalRead;
@@ -1348,6 +1351,7 @@ async function main() {
     return idx;
   };
 
+  const reviewed = [];
   const studyPairs = new Map();
   const histWords = {};
   const histKanji = {};
@@ -1365,6 +1369,11 @@ async function main() {
         const entry = dictById.get(tok.d);
         const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
         if (!tok.uncertain && /^[ぁ-ゖー]+$/.test(reading) && hasKanji(tok.s)) {
+          if (tok.reviewSense) {
+            const at = toks.indexOf(tok);
+            reviewed.push({word:tok.s,reading,id:tok.d,chapter:chIdx,p:pIdx,gloss:tok.reviewSense,
+              phrase:toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('')});
+          }
           const key = tok.s + '|' + reading;
           if (!studyPairs.has(key)) {
             const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
@@ -1414,7 +1423,7 @@ async function main() {
     }
   }
   const novelHistory = {
-    studyPairs:[...studyPairs.values()],
+    reviewed, studyPairs:[...studyPairs.values()],
     chapters: manifestChapters.map((c) => ({ id: c.id, ep: c.ep, title: c.title })),
     snippets,
     words: histWords,

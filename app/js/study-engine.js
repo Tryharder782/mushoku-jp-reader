@@ -584,8 +584,44 @@ export function studyEvidence(word,reading,dict) {
   return {row,gloss,common:!!everyday};
 }
 
+// Project saved items onto reviewed occurrences, without deleting user records or grades.
+export function applyReadingReviews(words, states, dict) {
+  const records = dict?.novelHistory?.reviewed || [];
+  const aliases = new Map();
+  const chapters = dict?.novelHistory?.chapters || [];
+  for (const [id,card] of words) {
+    if (!card.sentence || !card.chapterId || !Number.isInteger(card.pIdx)) continue;
+    const hit = records.find(r=>r.word===card.surface && r.p===card.pIdx &&
+      chapters[r.chapter]?.id===card.chapterId && card.sentence.includes(r.phrase));
+    if (!hit || !card.sentence.includes(card.surface) || card.sentence.split(card.surface).length!==2) continue;
+    const changed = card.reading !== hit.reading;
+    const corrected = {...card,reading:hit.reading,sceneSense:hit.gloss,
+      ru:card.customSense ? card.ru : hit.gloss,reviewed:true};
+    words.set(id,corrected);
+    if (changed || id !== hit.id) aliases.set(hit.word+'|'+hit.reading,id);
+  }
+  for (const st of states.values()) {
+    if (!st.openReviews?.length) continue;
+    st.openReviews = st.openReviews.map(o=>{
+      if (o.transfer || !o.word) return o;
+      const matches = records.filter(r=>r.word===o.word && (o.partSource
+        ? r.chapter===o.partSource.chapter && r.p===o.partSource.p
+        : o.phrase && o.phrase===r.phrase));
+      if (matches.length!==1) return o;
+      const hit = matches[0];
+      if (hit.reading===o.wordReading && o.skill!=='meaning') return o;
+      // Old segment boundaries may no longer be valid. Ask for the whole reading.
+      return {...o,wordReading:hit.reading,gloss:hit.gloss,phrase:hit.phrase,
+        ...(o.skill==='reading' ? {wholeOnly:true,reading:hit.reading,acceptedReadings:[hit.reading]} : {})};
+    });
+  }
+  return aliases;
+}
+
 export function studyCard(card,dict) {
   if (!hasKanji(card.surface || '')) return card;
+  // Legacy hata cards without an example cannot be disambiguated.
+  if (card.surface==='傍' && card.reading==='はた' && !card.sentence?.includes('傍から見')) return null;
   const evidence = studyEvidence(card.surface,card.reading,dict);
   if (!evidence) return null;
   const anchored = card.sentence?.includes(card.original || card.surface) && evidence.row;
@@ -664,6 +700,7 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
     return !scope || !!scope.get(chapters[chapter]?.id)?.has(p);
   };
   const allowed = o => {
+    if (o.word==='傍' && o.wordReading==='はた' && !o.phrase?.includes('傍から見')) return false;
     const ev = studyEvidence(o.word,o.wordReading,dict);
     if (!ev) return false;
     if (o.transfer) return allowExternal && ev.common;
@@ -807,11 +844,11 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
 
   // A single-character token needs a real phrase to disambiguate its reading.
   if (!novelForms.length && !outsideForms.length) {
-    const row = histArr.find(x => x.word === ch && x.phrase?.length > 1 &&
+    const scene = occ?.scenes?.get(ch);
+    const row = histArr.find(x => x.word === ch && (!scene || x.reading === scene.wordReading) && x.phrase?.length > 1 &&
       (occ?.seenWords?.has(ch) || (policy ? policy.seen(x.chapter,x.p) :
         x.chapter < currentChIdx || (x.chapter === currentChIdx && x.p < maxPara))));
-    const scene = occ?.scenes?.get(ch);
-    if (row && (!scene || row.reading === scene.wordReading)) {
+    if (row) {
       const origin = occ?.seenWords?.has(ch) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
       const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
       novelForms.push({surface:ch,wordReading:row.reading,targetReading:row.reading,
@@ -1146,6 +1183,14 @@ export function readingCue(card, dict) {
   const gloss = (card.ru || '').replace(/^\s*\d+\)\s*/, '').split(/[;（(]/)[0].trim();
   if (gloss && /[а-яёa-z]/i.test(gloss) && !/[ぁ-ヿ]/.test(gloss)) return gloss.slice(0,80);
   return 'Возможны разные чтения';
+}
+
+export function automaticReadingWarning(tok,dict) {
+  if (tok.author || tok.reviewSense || !hasKanji(tok.s)) return '';
+  if (tok.uncertain || !tok.r) return 'Чтение требует проверки';
+  if (!tok.b && collectAcceptedReadings(tok.s,tok.r,dict).length > 1)
+    return 'Есть несколько чтений. Здесь вариант выбран автоматически.';
+  return '';
 }
 
 function collectAcceptedReadings(word, primaryReading, dict) {

@@ -133,6 +133,61 @@ function matchesBraceTag(gloss, ctxTag) {
  * Separates a word's senses into "meaning right here in context" vs "general dictionary meanings",
  * and flags differences compared to earlier occurrences in the novel.
  */
+// Reviewed uses in the bundled novel. Never override explicit author ruby.
+export function reviewedReading(word, left, right) {
+  switch (word) {
+    case '傍':
+      if (/^から見/.test(right)) return ['はた','со стороны, взгляд постороннего'];
+      if (/^にい/.test(right) || (/の$/.test(left) && /^[にで]/.test(right))) return ['そば','рядом, возле'];
+      break;
+    case '御': if (right.startsWith('側に')) return ['お','уважительная приставка']; break;
+    case '側':
+      if (/(御|すぐ|お前の|理解者として|常に)$/.test(left) && /^[にで]/.test(right)) return ['そば','рядом, возле'];
+      break;
+    case '隙': if (/^(だらけ|を見せ|をつい)/.test(right)) return ['すき','брешь, уязвимое место']; break;
+    case '夜中': if (/^(に|遅く)/.test(right)) return ['よなか','среди ночи, глубокая ночь']; break;
+    case '一目': if (/^(でも見|見|でわか)/.test(right)) return ['ひとめ','один взгляд']; break;
+    case '物心': if (/^つい/.test(right)) return ['ものごころ','осознание происходящего, способность понимать']; break;
+    case '上方': if (right.startsWith('修正')) return ['じょうほう','в сторону повышения']; break;
+    case '来る': if (right.startsWith('前から')) return ['くる','приходить']; break;
+    case '被る': if (left.endsWith('そのへんと')) return ['かぶる','совпадать, пересекаться']; break;
+    case '今': if (/^(現在|悪態|ご契約)/.test(right)) return ['いま','сейчас']; break;
+    case '戦': if (/[、や「]$/.test(left) && /^(と|は|に)/.test(right)) return ['いくさ','битва, война']; break;
+    case '女': if (/^(騎士|兵士|バージョン|だてら)/.test(right)) return ['おんな','женщина']; break;
+    case '獣': if (right.startsWith('は己')) return ['けもの','зверь']; break;
+    case '奴': return ['やつ','тип, парень, штука'];
+    case '右腕': if (/(龍神|教皇)の$/.test(left)) return ['みぎうで','правая рука, главный помощник']; break;
+    case '市場': if (/^(で|に行)/.test(right)) return ['いちば','рынок, базар']; break;
+    case '間':
+      if (left.endsWith('謁見の')) return ['ま','зал, комната'];
+      if (left.endsWith('瞬く')) return ['ま','мгновение'];
+      if (left.endsWith('六畳')) return ['ま','комната'];
+      if (/(ている|でいる|てる|長い|見ない|留守の|までの|[年月日]の|日程度の)$/.test(left)) return ['あいだ','в течение, пока'];
+      if (/(ノルンの|俺の|二人の|目の|第三者を)$/.test(left) || /^に(入|立)/.test(right)) return ['あいだ','между, промежуток'];
+      break;
+    case '土': if (/^(で埋|に汚|を圧縮|の中|。)/.test(right)) return ['つち','земля, почва']; break;
+    case '顔': if (/(いい|って)$/.test(left)) return ['かお','лицо, выражение лица']; break;
+    case '人': if (left.endsWith('複数')) return ['にん','счётный суффикс для людей']; break;
+    case '物': if (left.endsWith('預かり')) return ['もの','вещь']; break;
+    case '方':
+      if (left.endsWith('あなた')) return ['がた','уважительный суффикс множественного числа'];
+      if (left.endsWith('あの') && right.startsWith('たち')) return ['かた','человек (уважительно)'];
+      break;
+    case '他': if (/^に(も|は|やり方|方法|何|そんな|俺)/.test(right)) return ['ほか','ещё, кроме того']; break;
+    case '後':
+      if (left.endsWith('を') && /^にし/.test(right)) return ['あと','позади, за спиной'];
+      if (/^から/.test(right) || /^にしよう/.test(right) || /^が怖/.test(right)) return ['あと','потом, позже'];
+      if (/^[０-９]/.test(right)) return ['あと','ещё, осталось'];
+      break;
+    case '２日': return ['ふつか','два дня'];
+    case '３日': return ['みっか','три дня'];
+    case '４日': return ['よっか',right.startsWith('目') ? 'четвёртый день' : 'четыре дня'];
+    case '５日': if (!/１４、$/.test(left)) return ['いつか','пять дней']; break;
+    case '７日': return ['なのか','семь дней'];
+  }
+  return null;
+}
+
 export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, prevExactOccurrences = [] }) {
   const ruList = entry?.ru || [];
   const { prevTok, immNext, nextTok, nextTok2 } = getAdjacentContext(para, tIdx);
@@ -176,7 +231,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
   }
 
   const left = (para?.t || []).slice(0, tIdx).map(t => t.s).join('');
-  let local = glossary?.meaning_ru;
+  let local = tok?.reviewSense || glossary?.meaning_ru;
   if (tok?.s === '前' && (tok.r === 'まえ' || entry?.r === 'まえ')) {
     if (/(?:年|月|日|時間|分|秒|週間|週)(?:ほど|くらい|ぐらい)?$/.test(left)) local = 'назад, тому назад';
     else if (left.endsWith('の')) local = 'перед, в присутствии';

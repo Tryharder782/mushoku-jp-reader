@@ -2,7 +2,7 @@
   "bookId": "mushoku-v20",
   "title": "無職転生 〜異世界行ったら本気だす〜 (Том 20)",
   "subtitle": "Web Novel Том 20 (Заноба) + LN Том 20 / WN 21 (Милис и Клифф)",
-  "builtAt": "2026-12-16T02:52:28.271Z",
+  "builtAt": "2026-12-16T04:06:34.356Z",
   "arcs": [
     {
       "id": "wn20-zanoba",
@@ -28,7 +28,7 @@
         "uniqueKanji": 547,
         "repeatAdvKanji": 0,
         "newAdvKanji": 401,
-        "uniqueWords": 933,
+        "uniqueWords": 932,
         "idioms": 22,
         "literaryWords": 105,
         "kanjiByJlpt": {
@@ -53,7 +53,7 @@
         "uniqueKanji": 686,
         "repeatAdvKanji": 249,
         "newAdvKanji": 277,
-        "uniqueWords": 1246,
+        "uniqueWords": 1245,
         "idioms": 20,
         "literaryWords": 135,
         "kanjiByJlpt": {
@@ -78,7 +78,7 @@
         "uniqueKanji": 623,
         "repeatAdvKanji": 330,
         "newAdvKanji": 135,
-        "uniqueWords": 1131,
+        "uniqueWords": 1132,
         "idioms": 19,
         "literaryWords": 167,
         "kanjiByJlpt": {
@@ -103,9 +103,9 @@
         "uniqueKanji": 663,
         "repeatAdvKanji": 399,
         "newAdvKanji": 104,
-        "uniqueWords": 1150,
+        "uniqueWords": 1149,
         "idioms": 20,
-        "literaryWords": 190,
+        "literaryWords": 187,
         "kanjiByJlpt": {
           "N5": 61,
           "N4": 99,
@@ -128,7 +128,7 @@
         "uniqueKanji": 616,
         "repeatAdvKanji": 384,
         "newAdvKanji": 68,
-        "uniqueWords": 1120,
+        "uniqueWords": 1119,
         "idioms": 15,
         "literaryWords": 169,
         "kanjiByJlpt": {
@@ -178,7 +178,7 @@
         "uniqueKanji": 537,
         "repeatAdvKanji": 346,
         "newAdvKanji": 48,
-        "uniqueWords": 906,
+        "uniqueWords": 908,
         "idioms": 16,
         "literaryWords": 141,
         "kanjiByJlpt": {
@@ -203,7 +203,7 @@
         "uniqueKanji": 710,
         "repeatAdvKanji": 486,
         "newAdvKanji": 58,
-        "uniqueWords": 1205,
+        "uniqueWords": 1206,
         "idioms": 20,
         "literaryWords": 182,
         "kanjiByJlpt": {
@@ -228,9 +228,9 @@
         "uniqueKanji": 617,
         "repeatAdvKanji": 405,
         "newAdvKanji": 55,
-        "uniqueWords": 1078,
+        "uniqueWords": 1079,
         "idioms": 16,
-        "literaryWords": 172,
+        "literaryWords": 171,
         "kanjiByJlpt": {
           "N5": 58,
           "N4": 99,
@@ -253,9 +253,9 @@
         "uniqueKanji": 680,
         "repeatAdvKanji": 465,
         "newAdvKanji": 57,
-        "uniqueWords": 1202,
+        "uniqueWords": 1203,
         "idioms": 20,
-        "literaryWords": 221,
+        "literaryWords": 220,
         "kanjiByJlpt": {
           "N5": 55,
           "N4": 103,
@@ -328,7 +328,7 @@
         "uniqueKanji": 477,
         "repeatAdvKanji": 322,
         "newAdvKanji": 16,
-        "uniqueWords": 843,
+        "uniqueWords": 842,
         "idioms": 12,
         "literaryWords": 85,
         "kanjiByJlpt": {
@@ -353,7 +353,7 @@
         "uniqueKanji": 664,
         "repeatAdvKanji": 456,
         "newAdvKanji": 30,
-        "uniqueWords": 1235,
+        "uniqueWords": 1236,
         "idioms": 19,
         "literaryWords": 137,
         "kanjiByJlpt": {
@@ -378,7 +378,7 @@
         "uniqueKanji": 570,
         "repeatAdvKanji": 383,
         "newAdvKanji": 26,
-        "uniqueWords": 983,
+        "uniqueWords": 984,
         "idioms": 15,
         "literaryWords": 118,
         "kanjiByJlpt": {
@@ -403,9 +403,9 @@
         "uniqueKanji": 673,
         "repeatAdvKanji": 449,
         "newAdvKanji": 47,
-        "uniqueWords": 1188,
+        "uniqueWords": 1186,
         "idioms": 13,
-        "literaryWords": 168,
+        "literaryWords": 166,
         "kanjiByJlpt": {
           "N5": 60,
           "N4": 117,
@@ -428,9 +428,9 @@
         "uniqueKanji": 590,
         "repeatAdvKanji": 410,
         "newAdvKanji": 14,
-        "uniqueWords": 1082,
+        "uniqueWords": 1081,
         "idioms": 20,
-        "literaryWords": 119,
+        "literaryWords": 118,
         "kanjiByJlpt": {
           "N5": 56,
           "N4": 110,
@@ -453,7 +453,7 @@
         "uniqueKanji": 699,
         "repeatAdvKanji": 494,
         "newAdvKanji": 28,
-        "uniqueWords": 1309,
+        "uniqueWords": 1311,
         "idioms": 22,
         "literaryWords": 136,
         "kanjiByJlpt": {
@@ -505,7 +505,7 @@
         "newAdvKanji": 31,
         "uniqueWords": 1122,
         "idioms": 11,
-        "literaryWords": 125,
+        "literaryWords": 123,
         "kanjiByJlpt": {
           "N5": 65,
           "N4": 119,
@@ -528,7 +528,7 @@
         "uniqueKanji": 625,
         "repeatAdvKanji": 439,
         "newAdvKanji": 22,
-        "uniqueWords": 1103,
+        "uniqueWords": 1102,
         "idioms": 19,
         "literaryWords": 169,
         "kanjiByJlpt": {
@@ -553,7 +553,7 @@
         "uniqueKanji": 766,
         "repeatAdvKanji": 554,
         "newAdvKanji": 38,
-        "uniqueWords": 1420,
+        "uniqueWords": 1419,
         "idioms": 27,
         "literaryWords": 242,
         "kanjiByJlpt": {
@@ -603,9 +603,9 @@
         "uniqueKanji": 656,
         "repeatAdvKanji": 477,
         "newAdvKanji": 17,
-        "uniqueWords": 1208,
+        "uniqueWords": 1209,
         "idioms": 17,
-        "literaryWords": 217,
+        "literaryWords": 216,
         "kanjiByJlpt": {
           "N5": 59,
           "N4": 103,
@@ -653,9 +653,9 @@
         "uniqueKanji": 699,
         "repeatAdvKanji": 517,
         "newAdvKanji": 22,
-        "uniqueWords": 1247,
+        "uniqueWords": 1248,
         "idioms": 13,
-        "literaryWords": 208,
+        "literaryWords": 207,
         "kanjiByJlpt": {
           "N5": 59,
           "N4": 101,
@@ -703,7 +703,7 @@
         "uniqueKanji": 723,
         "repeatAdvKanji": 547,
         "newAdvKanji": 19,
-        "uniqueWords": 1333,
+        "uniqueWords": 1334,
         "idioms": 26,
         "literaryWords": 245,
         "kanjiByJlpt": {
@@ -728,9 +728,9 @@
         "uniqueKanji": 670,
         "repeatAdvKanji": 498,
         "newAdvKanji": 16,
-        "uniqueWords": 1187,
+        "uniqueWords": 1188,
         "idioms": 26,
-        "literaryWords": 156,
+        "literaryWords": 154,
         "kanjiByJlpt": {
           "N5": 51,
           "N4": 105,
@@ -753,9 +753,9 @@
         "uniqueKanji": 716,
         "repeatAdvKanji": 540,
         "newAdvKanji": 8,
-        "uniqueWords": 1285,
+        "uniqueWords": 1286,
         "idioms": 21,
-        "literaryWords": 195,
+        "literaryWords": 194,
         "kanjiByJlpt": {
           "N5": 58,
           "N4": 110,
@@ -805,7 +805,7 @@
         "newAdvKanji": 5,
         "uniqueWords": 808,
         "idioms": 15,
-        "literaryWords": 89,
+        "literaryWords": 87,
         "kanjiByJlpt": {
           "N5": 47,
           "N4": 85,
