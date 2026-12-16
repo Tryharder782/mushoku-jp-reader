@@ -165,6 +165,7 @@
             <select id="filter-status">
               <option value="all">Все статусы</option>
               <option value="learning">Учу</option>
+              <option value="lookups">Из чтения</option>
               <option value="known">Знаю</option>
               <option value="ignore">Пропущено (редкие)</option>
             </select>
@@ -217,6 +218,10 @@
                 <option value="short" selected>Короткий P1 · до 7 вопросов (быстро и без перегруза)</option>
                 <option value="full">Полный v19 · все новые кандзи части</option>
               </select>
+            </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-autosave-lookups" /> Сохранять открытые в тексте слова в «Мои слова»</label>
+              <div class="muted-sm">Нажатие на слово добавит его в повторение. Кнопка あ для всего абзаца ничего не добавляет.</div>
             </div>
             <div class="setting-field">
               <label><input type="checkbox" id="set-include-external" /> Подмешивать внешние повседневные слова в тест после части</label>

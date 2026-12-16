@@ -88,6 +88,7 @@ export const DEFAULT_SETTINGS = {
   checkpointMode: 'short', // 'short' | 'full'
   includeExternalInCheckpoint: false,
   tryBeforeFurigana: true,
+  autoSaveLookups: true,
   enableAudioAfterAttempt: true,
   quizSize: 10,
   rubySize: 55,
@@ -193,6 +194,23 @@ export async function setWordState(id, status, meta = {}) {
   const rec = { ...prev, ...meta, id, status, updatedAt: Date.now() };
   await txPut('wordState', rec);
   return rec;
+}
+
+// Serialize competing taps and respect a manual status saved by another tab.
+export async function saveLookupWord(card, merge) {
+  const db = await openDb();
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction('wordState','readwrite');
+    const store = tx.objectStore('wordState');
+    const req = store.get(card.id);
+    let saved;
+    req.onsuccess = () => {
+      saved = merge(req.result,card);
+      if (saved !== req.result) store.put(saved);
+    };
+    tx.oncomplete = () => resolve(saved);
+    tx.onabort = () => reject(tx.error);
+  });
 }
 
 export async function getAllKanjiStates() {

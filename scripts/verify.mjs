@@ -1101,6 +1101,51 @@ async function main() {
     { count: 2, avgScore: 1.5, topCause: 'Чтение кандзи', todayDone: 1 });
   console.log('✓ v20 P1 (06-11) short checkpoint, delayed reviews, kana-first, novel-only source, furigana & scene probes verified.');
 
+  // v21.2 — intentional reader taps, no synthetic failure and no accidental reset.
+  {
+    const {lookupWordCard,mergeLookupWord} = await import('../app/js/study-engine.js');
+    const tap = (surface,overrides={})=>{
+      const pIdx = ch218.paragraphs.findIndex(p=>p.t.some(tok=>tok.s===surface));
+      const para = ch218.paragraphs[pIdx];
+      const tIdx = para.t.findIndex(tok=>tok.s===surface);
+      const tok = para.t[tIdx];
+      return lookupWordCard({id:tok.d || surface,tok,entry:store.getEntry(tok.d),pIdx,para,tIdx,
+        chapterId:ch218.id,now:100,...overrides},store);
+    };
+    const tasksFor = (card,prefs={})=>wordQueue([studyCard(card,store)].filter(Boolean),prefs);
+    assert.equal(DEFAULT_SETTINGS.autoSaveLookups,true);
+    const revealed = tap('研究棟',{readingOnly:true});
+    assert.equal(revealed.status,'learning');
+    assert.equal(revealed.reading,'けんきゅうとう');
+    assert.deepEqual(revealed.skills,{});
+    assert.deepEqual(tasksFor(revealed).map(t=>t.skill),['reading']);
+    const graded = gradeWord(revealed,'reading',true,200);
+    const opened = mergeLookupWord(graded,tap('研究棟'));
+    assert.deepEqual(opened.skills,graded.skills);
+    assert.deepEqual(tasksFor(opened).map(t=>t.skill).sort(),['meaning','reading']);
+    assert.equal(mergeLookupWord(opened,revealed),opened);
+    assert.equal(mergeLookupWord(opened,tap('研究棟')),opened);
+    for (const status of ['known','ignore','learning']) {
+      const manual = {...graded,fromLookup:false,status,ru:'мой перевод',customSense:true};
+      assert.equal(mergeLookupWord(manual,tap('研究棟')),manual);
+      if (status!=='learning') assert.equal(tasksFor(manual).length,0);
+    }
+    const inflected = tap('囲んでいる');
+    assert.equal(inflected.surface,'囲んでいる');
+    assert.equal(inflected.reading,'かこんでいる');
+    assert(inflected.sentence.includes(inflected.surface));
+    assert(inflected.ru && inflected.fromLookup);
+    const prefs = {};
+    remember(prefs,inflected.surface,null,100);
+    assert(tasksFor(inflected,prefs).every(t=>t.due===600100 && !t.misses));
+    assert.deepEqual(tasksFor(tap('テーブル')).map(t=>t.skill),['meaning']);
+    assert.equal(tap('の',{entry:{pos:'prt',ru:['частица']}}),null);
+    const uncertain = tap('研究棟',{tok:{s:'研究棟',r:'けんきゅうとう',uncertain:true}});
+    assert.equal(uncertain.reading,'');
+    assert.equal(tasksFor(uncertain).length,0);
+    console.log('✓ v21.2 reader lookups, preserved forms and progress, cooldown and filters');
+  }
+
   // v21 P2 (16-20): extended pass & 3-bucket breakdown, accurate chapterPlan & obstacles, grammar hints, post-attempt audio flag & study analytics
   assert.equal(DEFAULT_SETTINGS.enableAudioAfterAttempt, true);
   assert(shortP1.targetBreakdown, 'P2·16 shortCheckpointSession must include targetBreakdown');
@@ -1180,7 +1225,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.1') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.1 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.2') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.2 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

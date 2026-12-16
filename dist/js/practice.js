@@ -20,7 +20,7 @@ export function wordQueue(words, settings = {}) {
     if (card.status !== 'learning') continue;
     const skills = [];
     if (card.reading && card.reading !== card.surface) skills.push('reading');
-    if (card.ru) skills.push('meaning');
+    if (card.ru && !card.readingOnly) skills.push('meaning');
     for (const skill of skills) {
       const state = card.skills?.[skill];
       tasks.push({ card, skill, due: Math.max(state?.due || 0, blockedUntil(settings, card.surface)), misses: state?.misses || 0 });

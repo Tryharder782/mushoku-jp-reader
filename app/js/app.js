@@ -8,7 +8,7 @@ import {
   getPartProgressMap,
   savePartProgress,
   getAllWordStates,
-  setWordState,
+  setWordState, saveLookupWord,
   getAllKanjiStates,
   setKanjiState,
   saveImportedBook,
@@ -45,7 +45,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
-  checkReading, readingCue, studyCard,
+  checkReading, readingCue, studyCard, lookupWordCard, mergeLookupWord,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck, readScopeFor
@@ -238,6 +238,7 @@ function applyThemeAndTypography() {
   if ($('#set-auto-known')) $('#set-auto-known').checked = settings.autoKnownOnQuizPass !== false;
   if ($('#set-compound-typing')) $('#set-compound-typing').checked = settings.enableCompoundTyping !== false;
   if ($('#set-checkpoint-mode')) $('#set-checkpoint-mode').value = settings.checkpointMode || 'short';
+  $('#set-autosave-lookups').checked = settings.autoSaveLookups !== false;
   if ($('#set-include-external')) $('#set-include-external').checked = Boolean(settings.includeExternalInCheckpoint);
   if ($('#set-try-before-furigana')) $('#set-try-before-furigana').checked = settings.tryBeforeFurigana !== false;
   if ($('#set-audio-after-attempt')) $('#set-audio-after-attempt').checked = settings.enableAudioAfterAttempt !== false;
@@ -258,6 +259,15 @@ function isHardWordToken(tok, entry) {
 }
 
 function getWordKey(tok, entry) {
+  const base = baseWordKey(tok,entry);
+  const variant = 'form:' + JSON.stringify([base,tok.s,tok.r || '']);
+  const old = wordStates.get(base);
+  if (wordStates.has(variant) || (old?.fromLookup && old.status === 'learning' &&
+      (old.surface !== tok.s || (old.reading && tok.r && old.reading !== tok.r)))) return variant;
+  return base;
+}
+
+function baseWordKey(tok, entry) {
   if (tok.g && (!entry || !entry.k?.includes(tok.s) || entry.k[0] !== tok.s)) return 'g:' + tok.g;
   if (entry?.id) return entry.id;
   if (tok.g) return `g:${tok.g}`;
@@ -723,7 +733,7 @@ function renderPartCheckpoint() {
         refreshReaderFuriganaAndClasses();
         renderPartCheckpoint();
       } else {
-        inspectSingleKanji(kch, { resetStack: true });
+        inspectSingleKanji(kch, { resetStack: true, lookup:savePartKanjiLookup(kch) });
       }
     };
   });
@@ -1033,7 +1043,8 @@ function refreshReaderFuriganaAndClasses() {
     const tok = currentChapter.paragraphs[pIdx]?.t?.[tIdx];
     if (!tok) continue;
     const entry = tok.d ? dict.getEntry(tok.d) : null;
-    const wKey = span.dataset.wKey;
+    const wKey = getWordKey(tok,entry);
+    span.dataset.wKey = wKey;
     const wState = wordStates.get(wKey);
 
     span.classList.remove('tok-probe');
@@ -1484,7 +1495,7 @@ function inspectGlossaryOnly(gl, { resetStack = false } = {}) {
   });
 }
 
-function inspectSingleKanji(ch, { resetStack = false } = {}) {
+function inspectSingleKanji(ch, { resetStack = false, lookup } = {}) {
   remember(settings,null,ch);
   saveSettings(settings);
   if (resetStack) inspectorStack = [];
@@ -1494,6 +1505,7 @@ function inspectSingleKanji(ch, { resetStack = false } = {}) {
   const pinnedMetaHtml = `
     <div class="insp-pinned-row">
       <span class="insp-word-surf">${esc(ch)}</span>
+      ${lookup?.fromLookup && lookup.status === 'learning' ? '<span class="badge">★ Мои слова · '+esc(lookup.surface)+'</span>' : ''}
       ${k?.j ? `<span class="badge jlpt-${k.j}">JLPT N${k.j}</span>` : `<span class="badge">Вне JLPT</span>`}
     </div>
   `;
@@ -1555,6 +1567,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       ${entry?.j ? `<span class="badge jlpt-${entry.j}">JLPT N${entry.j}</span>` : ''}
       ${entry ? `<span class="badge">${entry.c ? 'Частое' : 'Нечастое'}</span>` : ''}
       <span class="badge reg-${esc(regMeta.color)}">${esc(regMeta.label)}</span>
+      ${lookupBadge(wState)}
       ${isRareWriting ? `<span class="badge warn">Редкое чтение/напис.</span>` : ''}
     </div>
   `;
@@ -1769,6 +1782,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
             surface: tok.b && tok.r ? tok.s : dispKanji,
             reading: tok.uncertain ? '' : (tok.r || dispRead),
             sceneSense: ctxAnalysis.contextGlosses?.[0] || '',
+            readingOnly:false,
             customSense: body.querySelector('#word-sense')?.value !== body.querySelector('#word-sense')?.defaultValue || (wState?.sentence === paraPlain && !!wState?.customSense),
             ru: body.querySelector('#word-sense')?.value.trim() || '',
             sentence: paraPlain, chapterId: currentChapter.id, pIdx, original: tok.s,
@@ -1777,6 +1791,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
             jlpt: entry?.j || 0
           };
           const updated = await setWordState(wKey, nextSt, meta);
+          if (nextSt !== 'learning') $('#inspector-sheet [data-lookup-badge]')?.remove();
           if (updated) wordStates.set(wKey, updated);
           else wordStates.delete(wKey);
 
@@ -1973,11 +1988,13 @@ function inspectDictionaryEntry(entry, gl = null, { resetStack = false } = {}) {
       body.querySelectorAll('[data-word-st]').forEach((btn) => {
         btn.onclick = async () => {
           const nextSt = btn.dataset.wordSt;
-          const upd = await setWordState(wKey, nextSt, {
+          const prior = wordStates.get(wKey);
+          const upd = await setWordState(wKey, nextSt, prior?.fromLookup ? {readingOnly:false} : {
             surface: surf, reading: entry.r, ru: formatRuGloss(glosses[0] || ''), reg: entry.reg, jlpt: entry.j || 0
           });
           if (upd) wordStates.set(wKey, upd);
           else wordStates.delete(wKey);
+          if (studyTab === 'words') renderStudyView();
           body.querySelectorAll('[data-word-st]').forEach((b) => b.classList.toggle('active', b.dataset.wordSt === nextSt));
         };
       });
@@ -2139,6 +2156,7 @@ async function finishQuiz() {
     const entry = dict.lookupSurface(q.word, q.wordReading);
     const id = entry?.id || 's:' + q.word;
     const old = wordStates.get(id);
+    if (old?.fromLookup && (old.surface !== q.word || old.status !== 'learning')) continue;
     if (old?.reading && q.wordReading && old.reading !== q.wordReading) continue;
     if (old?.status === 'ignore' || (q.isCorrect && old?.status === 'known')) continue;
     // A checkpoint credits its kanji directly. Do not create two extra word tasks on every success.
@@ -2766,7 +2784,9 @@ function renderStudyView() {
     const stF = $('#filter-status').value;
     const regF = $('#filter-register').value;
     let items = [...wordStates.values()];
-    if (stF !== 'all') items = items.filter((x) => x.status === stF);
+    if (stF === 'lookups') items = items.filter(x=>x.fromLookup && x.status === 'learning');
+    else if (stF !== 'all') items = items.filter((x) => x.status === stF);
+    items.sort((a,b)=>(b.updatedAt || 0)-(a.updatedAt || 0));
     if (regF === 'daily') items = items.filter((x) => x.reg === 'daily' || x.reg === 'colloquial' || x.reg === 'business');
     if (regF === 'literary') items = items.filter((x) => x.reg === 'literary' || x.reg === 'archaic');
     if (q) items = items.filter((x) => (x.surface || '').includes(q) || (x.reading || '').includes(q) || (x.ru || '').toLowerCase().includes(q.toLowerCase()));
@@ -2775,19 +2795,19 @@ function renderStudyView() {
       ? items.map((x) => `
         <div class="study-item" data-inspect-word="${esc(x.id)}">
           <strong>${esc(x.surface || x.id)}</strong> <span class="muted-sm">${esc(x.reading || '')}</span>
-          <span class="badge">${esc(statusLabel[x.status] || x.status)}</span>
+          <span class="badge">${esc(statusLabel[x.status] || x.status)}</span> ${lookupBadge(x)}
           <div style="margin-top:4px;font-size:14px;">${esc(x.ru || '')}</div>
           ${x.sentence ? `<div class="study-example" lang="ja">${esc(x.sentence)}</div>` : ''}
           <div class="muted-sm">В просмотренных абзацах · ${Number(settings.seenWords?.['w:'+x.surface] || 0)} раз</div>
           ${Object.entries(x.skills || {}).map(([skill, s]) => `<div class="muted-sm">${skill === 'reading' ? 'Чтение' : skill === 'gap' ? 'В контексте' : 'Смысл'} · ${Number(s.reps)} проверок · ${s.partial || 0} частично · ${Number(s.misses)} ошибок${s.lastMiss ? ' · последняя ' + new Date(s.lastMiss).toLocaleDateString('ru') : ''} · повтор ${new Date(s.due).toLocaleString('ru')}</div>`).join('')}
         </div>
       `).join('')
-      : `<div class="card muted-sm">Пока нет сохранённых слов. Нажмите на слово в тексте и выберите «Учу» или «Знаю».</div>`;
+      : `<div class="card muted-sm">Нет слов по этим условиям. Открой слово в тексте или выбери «Учу» в словаре.</div>`;
     resBox.querySelectorAll('[data-inspect-word]').forEach((el) => {
       el.onclick = () => {
         const saved = wordStates.get(el.dataset.inspectWord);
         const e = dict.getEntry(el.dataset.inspectWord);
-        if (e) inspectDictionaryEntry(e, null, { resetStack: true });
+        if (e && !saved?.fromLookup) inspectDictionaryEntry(e, null, { resetStack: true });
         else if (saved) inspectDictionaryEntry({ id: saved.id, k: [saved.surface], r: saved.reading,
           ru: [saved.ru || ''], reg: saved.reg }, dict.getGlossary(saved.surface), { resetStack: true });
       };
@@ -3406,13 +3426,77 @@ function rememberExposure(tok) {
   for (const ch of extractKanjiChars(tok.s)) remember(settings,null,ch);
 }
 
+function saveReaderLookup(pIdx,tIdx,readingOnly=false) {
+  if (settings.autoSaveLookups === false || settings.supportMode === 'control') return null;
+  const para = currentChapter?.paragraphs[pIdx];
+  const tok = para?.t[tIdx];
+  if (!tok) return null;
+  const entry = tok.d ? dict.getEntry(tok.d) : null;
+  const id = getWordKey(tok,entry);
+  const previous = wordStates.get(id);
+  if (previous && (!previous.readingOnly || readingOnly || previous.status !== 'learning')) return previous;
+  const candidate = lookupWordCard({id,tok,entry,glossary:dict.getGlossary(tok.g || tok.s),
+    chapterId:currentChapter.id,pIdx,para,tIdx,readingOnly},dict);
+  const next = mergeLookupWord(previous,candidate);
+  if (!next || next === previous) return previous;
+  // Render the inspector immediately, then reconcile the write without undoing a later tap.
+  wordStates.set(id,next);
+  saveLookupWord(candidate,mergeLookupWord).then(saved=>{
+    if (wordStates.get(id) === next) wordStates.set(id,saved);
+  }).catch(err=>{
+    console.error('Не удалось сохранить слово',err);
+    if (wordStates.get(id) !== next) return;
+    if (previous) wordStates.set(id,previous);
+    else wordStates.delete(id);
+    alert('Не удалось сохранить «' + tok.s + '» в «Мои слова».');
+  });
+  return next;
+}
+
+// A bare character is not a word. Bind it only to an unambiguous form in this part.
+function savePartKanjiLookup(ch) {
+  const part = currentChapterParts[currentPartIdx];
+  if (!part || settings.autoSaveLookups === false) return;
+  const forms = new Map();
+  for (let p=part.start; p<part.end; p++) {
+    currentChapter.paragraphs[p].t.forEach((tok,t)=>{
+      if (!tok.p && tok.s.includes(ch) && tok.r && !tok.uncertain)
+        forms.set(tok.s+'|'+tok.r,[p,t]);
+    });
+  }
+  if (forms.size === 1) {
+    const [p,t] = forms.values().next().value;
+    const saved = saveReaderLookup(p,t);
+    if (saved?.fromLookup && saved.status === 'learning') {
+      rememberExposure(currentChapter.paragraphs[p].t[t]);
+      return saved;
+    }
+  }
+}
+
+function lookupBadge(card) {
+  if (!card?.fromLookup || card.status !== 'learning') return '';
+  const detail = !studyCard(card,dict) ? 'без автоповтора' : card.readingOnly ? 'только чтение' : 'из чтения';
+  return '<span class="badge" data-lookup-badge>★ Мои слова · ' + detail + '</span>';
+}
+
 function noteLookup(span, { kindOverride = 'lookup' } = {}) {
   const tok = currentChapter.paragraphs[+span.dataset.pIdx].t[+span.dataset.tIdx];
   const entry = tok.d ? dict.getEntry(tok.d) : null;
-  if (!hasKanji(tok.s)) return;
+  const card = saveReaderLookup(+span.dataset.pIdx,+span.dataset.tIdx,kindOverride === 'probe_reveal');
+  if (card) {
+    span.dataset.wKey = card.id;
+    span.classList.toggle('is-learning',card.status === 'learning');
+  }
+  if (!hasKanji(tok.s) && !card) return;
   const surface = tok.b || tok.s;
   rememberExposure(tok);
-  if (span.querySelector('rt') || !tok.r || tok.uncertain) { saveSettings(settings); return; }
+  if (!hasKanji(tok.s) || span.querySelector('rt') || !tok.r || tok.uncertain) {
+    saveSettings(settings);
+    if (card) logStudyEvents([makeStudyEvent({kind:kindOverride,chapterId:currentChapter.id,partIdx:currentPartIdx,
+      word:tok.s,reading:tok.r || '',skill:'meaning'})]);
+    return;
+  }
   const hints = settings.hints ||= {};
   const key = hintKey(tok, entry);
   const prev = hints[key];
@@ -3424,10 +3508,10 @@ function noteLookup(span, { kindOverride = 'lookup' } = {}) {
     kind: kindOverride,
     chapterId: currentChapter?.id || '',
     partIdx: currentPartIdx,
-    word: surface,
+    word: tok.s,
     reading: tok.r || entry?.r || '',
     kanji: extractKanjiChars(tok.s)[0] || '',
-    result: false
+    skill: kindOverride === 'probe_reveal' ? 'reading' : 'lookup'
   })]);
 }
 
@@ -3723,6 +3807,10 @@ function wireEvents() {
       renderPartCheckpoint();
     };
   }
+  $('#set-autosave-lookups').onchange = (e) => {
+    settings.autoSaveLookups = e.target.checked;
+    saveSettings(settings);
+  };
   if ($('#set-include-external')) {
     $('#set-include-external').onchange = (e) => {
       settings.includeExternalInCheckpoint = e.target.checked;

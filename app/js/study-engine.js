@@ -603,6 +603,41 @@ export function studyCard(card,dict) {
   return {...card,ru:evidence.gloss,sentence:card.sentence || evidence.row?.phrase || ''};
 }
 
+// Only an intentional action on a token in the reader can create a lookup card.
+export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para, tIdx,
+  readingOnly = false, now = Date.now()}, dict) {
+  const surface = tok?.s;
+  if (!surface || tok.p || !id || !para || !chapterId) return null;
+  const hasHan = hasKanji(surface);
+  const grammar = ['prt','aux-v','aux','conj','int','suf'].includes(entry?.pos);
+  if (!hasHan && (readingOnly || grammar || !/^[ぁ-ゖァ-ヺー]+$/.test(surface))) return null;
+  // Do not infer an inflected pronunciation from a dictionary headword.
+  const reading = tok.uncertain ? '' : (tok.r || (!tok.b && (glossary?.reading || entry?.r)) || '');
+  const sentence = para.t.map(t=>t.s).join('');
+  const sceneSense = analyzeWordContext({tok,entry,glossary,para,tIdx}).contextGlosses?.[0] || '';
+  const card = {
+    id, status:'learning', surface, original:surface, reading, sentence, chapterId, pIdx,
+    sceneSense, reg:entry?.reg || (glossary ? 'fantasy' : 'daily'), jlpt:entry?.j || 0,
+    fromLookup:true, readingOnly, skills:{}, updatedAt:now
+  };
+  // Save uncertain forms for inspection, but don't bypass the normal study filter.
+  if (hasHan) {
+    const verified = studyCard(card,dict);
+    return {...card,ru:verified?.ru || ''};
+  }
+  const ru = briefSense(sceneSense || glossary?.meaning_ru || entry?.ru?.[0]);
+  return ru ? {...card,reading:'',ru} : null;
+}
+
+// A second tap on a revealed token opens the meaning. Preserve all prior grades.
+export function mergeLookupWord(previous, candidate) {
+  if (!candidate) return previous;
+  if (!previous) return candidate;
+  if (previous.status !== 'learning' || !previous.fromLookup || !previous.readingOnly ||
+      candidate.readingOnly || previous.surface !== candidate.surface || previous.reading !== candidate.reading) return previous;
+  return {...previous,readingOnly:false,updatedAt:candidate.updatedAt};
+}
+
 // A chapter number is not proof that the intervening paragraphs were read.
 // Keep this derived scope out of persisted preferences.
 export function readScopeFor(progress = {}, viewed = {}) {
