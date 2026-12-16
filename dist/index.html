@@ -258,6 +258,9 @@
             <div class="setting-field">
               <label><input type="checkbox" id="set-compound-typing" checked /> Включать ввод чтений сочетаний хираганой и синтез новых слов</label>
             </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-audio-after-attempt" checked /> Озвучивать проверенное чтение по кнопке после ответа</label>
+            </div>
           </div>
 
           <div class="card">
@@ -290,6 +293,7 @@
             <p class="muted-sm">В копию входят прогресс, слова и книги. Ключ ИИ и диалоги не экспортируются. Импорт добавляет записи и заменяет совпадающие данные и настройки чтения.</p>
             <div class="btn-row">
               <button id="btn-export-backup" class="outline-btn">Экспорт JSON</button>
+              <button id="btn-export-analytics" class="outline-btn">Экспорт аналитики JSON</button>
               <label class="outline-btn file-btn">
                 Импорт JSON
                 <input id="input-import-backup" type="file" accept=".json" hidden />

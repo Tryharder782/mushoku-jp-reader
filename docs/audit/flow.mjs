@@ -44,6 +44,7 @@ for(const [daily,skipJlpt,fail] of [[3,0,0],[4,0,0],[6,0,0],[4,4,0],[4,0,1]]) {
         if(fail&&!day&&q.type==='compound_typing'&&missed.size<10&&!missed.has(key)){
           q.isCorrect=false;q.unknown=true;missed.add(key);
         }
+        if(!day&&q.source==='srs')assert(!missed.has(key),'Compound repeated before its delay');
         if(day&&missed.has(key)&&['compound_typing','transfer_reading'].includes(q.type)){
           returned.add(key);
           if(q.exactRetry&&q.wholeOnly)exactReturned.add(key);

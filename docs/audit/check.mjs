@@ -1,4 +1,6 @@
 // Run from the jp-reader directory with node docs/audit/check.mjs (Node 20+).
+// Add --no-history to test jumping to a part with no earlier reading evidence.
+import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {pathToFileURL} from 'node:url';
 import path from 'node:path';
@@ -7,6 +9,8 @@ const {DictionaryStore}=await get('dict'), se=await get('study-engine'), p=await
 global.fetch=async u=>new Response(fs.readFileSync(u.replace('./data/','dist/data/')));
 const d=new DictionaryStore(); await d.init();
 const chapters=d.manifest.chapters.map(m=>JSON.parse(fs.readFileSync('dist/data/chapters/'+m.id+'.json')));
+const noHistory=process.argv.includes('--no-history');
+if(noHistory) settings.readScope=new Map();
 const make=(chapter,part,states,step,now)=>p.checkpointSession(se.buildPartQuizDeck({chapter,part,dict:d,kanjiStates:states,settings:{...settings,checkpointOnly:true},studyStep:step,now}),settings,states,step);
 const base=Date.UTC(2026,11,16);
 const sum=a=>a.reduce((x,y)=>x+y,0);
@@ -42,4 +46,8 @@ for(const chapter of chapters){
     for(const ch of s.targetKanji)states.set(ch,{ch,status:'known',manualKnown:true});
   }
 }
-console.log({labels,noPhrase,chapters:chapters.length,step,qs:dist(sizes),length:dist(lengths),targets:dist(targets),deferred,repeat:dist(repeat),samePart:sizes.filter((_,i)=>repeat[i]>0).length,meanings:dist(grades),meanOutside:outside.length,meanNotLiteralInPart:strict.length,allNotLiteralInPart:missing.length,bracket:ru.length,noGloss,prime,mixed,small:lengths.filter(x=>x<100).length,first});
+if(noHistory){
+  assert(sum(sizes)>0,'Expected questions in the current part');
+  assert.equal(missing.length,0,'Strict mode must not use unvisited text');
+}
+console.log({noHistory,labels,noPhrase,chapters:chapters.length,step,qs:dist(sizes),length:dist(lengths),targets:dist(targets),deferred,repeat:dist(repeat),samePart:sizes.filter((_,i)=>repeat[i]>0).length,meanings:dist(grades),meanOutside:outside.length,meanNotLiteralInPart:strict.length,allNotLiteralInPart:missing.length,bracket:ru.length,noGloss,prime,mixed,small:lengths.filter(x=>x<100).length,first});

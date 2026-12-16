@@ -610,7 +610,8 @@ export function readScopeFor(progress = {}, viewed = {}) {
   for (const id of new Set([...Object.keys(progress), ...Object.keys(viewed)])) {
     const state = progress[id] || {};
     const indices = new Set(Object.keys(viewed[id] || {}).filter(k=>viewed[id][k]).map(Number));
-    const spans = [...(state.lockedParts || []), ...Object.values(state.completed || {}).map(c=>c.span)];
+    // Navigation also locks a skipped part. Only a finished test or a viewed paragraph counts.
+    const spans = Object.values(state.completed || {}).map(c=>c?.span);
     for (const span of spans) {
       if (!span || !Number.isInteger(span.start) || !Number.isInteger(span.end) || span.start < 0 || span.end > 100000) continue;
       for (let i=span.start; i<span.end; i++) indices.add(i);
@@ -620,15 +621,14 @@ export function readScopeFor(progress = {}, viewed = {}) {
   return scope;
 }
 
-function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now, standalone=false) {
+function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now, states, standalone=false) {
   const chapters = dict?.manifest?.chapters || dict?.novelHistory?.chapters || [];
   const scope = settings.readScope;
   const seen = (chapter,p) => {
     if (!(standalone && scope) && !(chapter < currentChIdx || (chapter === currentChIdx && p < maxPara))) return false;
     return !scope || !!scope.get(chapters[chapter]?.id)?.has(p);
   };
-  const eligible = o => {
-    if (o.due > now) return false;
+  const allowed = o => {
     const ev = studyEvidence(o.word,o.wordReading,dict);
     if (!ev) return false;
     if (o.transfer) return allowExternal && ev.common;
@@ -636,9 +636,19 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
     if (o.partSource) return seen(o.partSource.chapter,o.partSource.p);
     return ev.row ? seen(ev.row.chapter,ev.row.p) : allowExternal && ev.common;
   };
-  const retryFor = st => st?.openReviews?.find(eligible);
+  // Until the word is resolved, its other targets must not trigger 10-minute generic reviews.
+  const waiting = new Set();
+  for (const st of states?.values?.() || []) {
+    if (st.status === 'ignore' || st.manualKnown) continue;
+    for (const o of st.openReviews || []) {
+      if (!o.groupRetry || !allowed(o)) continue;
+      for (const c of o.groupTargets || []) if (c !== st.ch) waiting.add(c);
+    }
+  }
+  const retryFor = st => st?.openReviews?.find(o=>!(o.due > now) && allowed(o));
   const available = st => {
     if (st.openReviews?.length) return !!retryFor(st);
+    if (waiting.has(st.ch)) return false;
     if (allowExternal || !studyIndex(dict)) return true;
     return studyIndex(dict).byChar.get(st.ch)?.some(row=>seen(row.chapter,row.p));
   };
@@ -918,7 +928,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     if (answer) return [{
       id:ch+':retry:'+retry.word, ch, stage:1, source:sourceTag, exactRetry:true,
       sourceOrigin: retry.transfer ? 'external' : 'earlier_novel',
-      partSource:retry.partSource, groupRetry:retry.groupRetry,
+      partSource:retry.partSource, groupRetry:retry.groupRetry, groupTargets:retry.groupTargets,
       sourceLabel: 'Повтор · прежняя ошибка',
       formBadge:retry.transfer ? 'Повтор · внешнее слово' : 'Повтор · прежняя ошибка', fromNovel:!retry.transfer,
       transferWord:retry.word, phrase:retry.phrase, correct:answer, options:[],
@@ -950,7 +960,6 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   if (!ref && !forms.length) {
     const examples = studyIndex(dict)?.byChar.get(ch) || [];
     for (const row of examples) {
-      const isEarlierChapter = row.chapter < currentChIdx;
       const isEarlierPart = row.chapter === currentChIdx && ((typeof row.p === 'number' && row.p < maxPara) || occ?.seenWords?.has(row.word));
       if (!policy.seen(row.chapter,row.p)) continue;
       const ev = studyEvidence(row.word,row.reading,dict);
@@ -1555,7 +1564,7 @@ export function buildPartQuizDeck({
   const allowExternal = settings.includeExternalInCheckpoint ?? !settings.checkpointOnly;
   const bundleChIdx = currentChIdx >= 0 ? currentChIdx : 999;
   const maxPara = currentChIdx >= 0 ? partStart : Infinity;
-  const policy = reviewPolicy(dict,settings,bundleChIdx,maxPara,allowExternal,now);
+  const policy = reviewPolicy(dict,settings,bundleChIdx,maxPara,allowExternal,now,kanjiStates);
   const reviewItems = [];
   if (kanjiStates && reviewQuota > 0) {
     const pool = [];
@@ -1701,7 +1710,13 @@ export function buildPartQuizDeck({
     if (currentChIdx < 0 || q.sourceOrigin !== 'part' || q.source === 'srs') continue;
     const word = q.word || q.transferWord;
     for (let p=partStart; p<(part?.end ?? chapter.paragraphs.length); p++) {
-      if (chapter.paragraphs[p]?.t.some(t=>t.s.includes(word))) {
+      const matches = chapter.paragraphs[p]?.t.some(t=>{
+        if (!word || t.uncertain || !t.s.includes(word)) return false;
+        const [before,after] = t.s.split(word);
+        const reading = t.r || (t.d && dict.getEntry(t.d)?.r);
+        return reading && katakanaToHiragana(reading) === katakanaToHiragana(before + (q.wordReading || q.transferReading) + after);
+      });
+      if (matches) {
         q.partSource = {chapter:currentChIdx,p};
         break;
       }
@@ -1743,7 +1758,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   }
   const srsChIdx = maxReadChIdx >= 0 ? maxReadChIdx : 999;
   const srsMaxPara = typeof settings?.maxReadPara === 'number' ? settings.maxReadPara : Infinity;
-  const policy = reviewPolicy(dict,settings,srsChIdx,srsMaxPara,allowExternal,now,true);
+  const policy = reviewPolicy(dict,settings,srsChIdx,srsMaxPara,allowExternal,now,kanjiStates,true);
 
   const pool = [];
   for (const st of kanjiStates?.values?.() || []) {
