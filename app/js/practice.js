@@ -82,7 +82,7 @@ export function shortSession(deck, settings, states, step) {
     const last = s?.lastSkill;
     const needsMeaning = s?.retrySkill ? s.retrySkill === 'meaning' :
       last === 'reading' || (!last && (q.ch.codePointAt(0)+step) % 3 === 2);
-    return (s?.lapses || 0) * 3 + (s?.pending ? 2 : 0) +
+    return (q.exactRetry ? 1000 : 0) + (s?.lapses || 0) * 3 + (s?.pending ? 2 : 0) +
       (q.type === 'meaning' ? (needsMeaning ? 8 : 0) :
         1 + Number(!reading?.streak) + (s?.lastWord !== q.transferWord ? 2 : 0)
         + Number(!!s && !q.fromNovel) + Number(!s && q.fromNovel));
@@ -263,7 +263,7 @@ export function readingResults(q) {
     const uncertain = group && !q.isCorrect && changed < 0;
     const correct = q.isCorrect || (changed >= 0 && (changed < start || changed >= offset));
     const assisted = q.alternate || (q.assistedTargets ? q.assistedTargets.includes(ch) : q.assisted);
-    results.push({ch, reading, correct, uncertain, assisted:!!assisted && correct});
+    results.push({ch, reading, correct, uncertain, assisted:!!assisted});
   }
   return results;
 }
@@ -273,26 +273,41 @@ export function checkpointObservations(queue, ch) {
   const observations = [];
   for (const q of queue) {
     if (q.isRetry || !q.answered) continue;
+    const evidence = {
+      word:q.word || q.transferWord, wordReading:q.wordReading || q.transferReading,
+      phrase:q.phrase || '', gloss:q.wordMeaning || q.transferMeaning || '',
+      wholeOnly:!!q.wholeOnly, transfer:!q.fromNovel, acceptedReadings:q.acceptedReadings
+    };
     if (q.targets) {
       const hit = readingResults(q).find(k => k.ch === ch);
-      if (hit) observations.push({...hit,wholeOnly:q.wholeOnly,skill:'reading',word:q.word || q.transferWord,transfer:!q.fromNovel});
+      if (hit) observations.push({...evidence,...hit,skill:'reading'});
     } else if (q.source !== 'compound' && q.ch === ch) {
-      observations.push({wholeOnly:q.wholeOnly,skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
-        partial:q.partial,assisted:q.assisted && q.isCorrect,word:q.transferWord,reading:q.correct,transfer:!q.fromNovel});
+      observations.push({...evidence,skill:q.type === 'meaning' ? 'meaning':'reading',correct:q.isCorrect,
+        partial:q.partial,assisted:!!q.assisted,reading:q.correct});
     }
   }
   return observations;
 }
 
+// The kanji is a scheduling bucket. Evidence belongs to a word, pronunciation and skill.
+function evidenceKey(o) {
+  return JSON.stringify([o.word, o.wordReading, o.skill, o.skill === 'meaning' ? o.gloss : o.reading]);
+}
+
 export function scheduleCheckpoint(prev, observations, context) {
   const {now,studyStep} = context;
+  const assistedCount = observations.filter(o=>o.assisted).length;
+  observations = observations.filter(o=>!o.assisted);
+  if (!observations.length && assistedCount && prev.nextReviewAt > now) {
+    return {updated:{...prev,assistedCount:(prev.assistedCount || 0)+assistedCount},cleanPass:false,neutral:true};
+  }
   const failed = observations.find(o=>!o.correct && !o.partial && !o.uncertain);
   const partial = observations.some(o=>o.partial);
   const uncertain = observations.some(o=>o.uncertain);
-  const assisted = observations.some(o=>o.assisted);
-  const cleanPass = !!observations.length && !failed && !partial && !uncertain && !assisted;
+  const cleanPass = !!observations.length && !failed && !partial && !uncertain;
   let updated = applyKanjiSrsResult(prev,{...context,cleanPass});
   // An ambiguous compound cannot tell us which character was forgotten.
+  if (failed) updated.nextReviewStep = null; // enforce the six-hour delay across sessions
   if (!cleanPass && !failed) {
     updated = {...prev,firstChapterId:updated.firstChapterId,firstPartStart:updated.firstPartStart,
       nextReviewStep:null,nextReviewAt:now + (partial ? 3600000 : 600000),
@@ -300,10 +315,20 @@ export function scheduleCheckpoint(prev, observations, context) {
   }
   updated.pending = false;
   updated.readings = {...prev.readings};
+  updated.wordSkills = {...prev.wordSkills};
+  updated.assistedCount = (prev.assistedCount || 0) + assistedCount;
+  const open = new Map((prev.openReviews || []).map(o=>[evidenceKey(o),o]));
   updated.retrySkill = failed?.skill || (uncertain ? 'reading' : partial ? 'meaning' :
-    observations.find(o=>o.assisted)?.skill || '');
+    prev.retrySkill || '');
   for (const o of observations) {
-    if (o.assisted || o.uncertain) continue;
+    if (o.uncertain) continue;
+    if (o.word && o.wordReading) {
+      const key = evidenceKey(o);
+      const old = updated.wordSkills[key] || {};
+      updated.wordSkills[key] = {attempts:(old.attempts || 0)+1,hits:(old.hits || 0)+Number(o.correct),last:now};
+      if (!o.correct) open.set(key,{...o, due:now + (o.partial ? 1 : 6)*3600000});
+      else if (now >= (open.get(key)?.due || 0)) open.delete(key);
+    }
     if (o.correct) updated.lastSkill = o.skill;
     if (o.skill === 'meaning') {
       updated.meaningStats = gradeWord({skills:{meaning:prev.meaningStats}},'meaning',
@@ -324,5 +349,20 @@ export function scheduleCheckpoint(prev, observations, context) {
   }
   if (cleanPass && observations.some(o=>o.skill==='meaning') && observations.some(o=>o.skill==='reading'))
     updated.lastSkill = 'meaning'; // next time, test transfer to a different word
-  return {updated,cleanPass};
+  updated.openReviews = [...open.values()].sort((a,b)=>a.due-b.due);
+  if (open.size) {
+    updated.retrySkill = updated.openReviews[0].skill;
+    updated.status = 'learning';
+    updated.srsBox = 0;
+    updated.nextReviewStep = null;
+    updated.nextReviewAt = Math.max(now + 600000, updated.openReviews[0].due);
+  } else if (cleanPass) {
+    updated.retrySkill = '';
+    // A whole-word reading and a meaning alone cannot establish a character reading.
+    if (updated.status === 'known' && !Object.values(updated.readings).some(r=>r.streak >= 2)) {
+      updated.status = 'learning';
+      if (!observations.every(o=>o.wholeOnly)) updated.retrySkill = 'reading';
+    }
+  }
+  return {updated,cleanPass,neutral:!observations.length};
 }

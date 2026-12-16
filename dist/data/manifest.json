@@ -2,7 +2,7 @@
   "bookId": "mushoku-v20",
   "title": "無職転生 〜異世界行ったら本気だす〜 (Том 20)",
   "subtitle": "Web Novel Том 20 (Заноба) + LN Том 20 / WN 21 (Милис и Клифф)",
-  "builtAt": "2026-12-14T06:51:49.894Z",
+  "builtAt": "2026-12-15T23:59:17.161Z",
   "arcs": [
     {
       "id": "wn20-zanoba",
@@ -130,7 +130,7 @@
         "newAdvKanji": 68,
         "uniqueWords": 1120,
         "idioms": 15,
-        "literaryWords": 168,
+        "literaryWords": 169,
         "kanjiByJlpt": {
           "N5": 56,
           "N4": 108,
@@ -155,7 +155,7 @@
         "newAdvKanji": 57,
         "uniqueWords": 931,
         "idioms": 17,
-        "literaryWords": 140,
+        "literaryWords": 142,
         "kanjiByJlpt": {
           "N5": 54,
           "N4": 95,

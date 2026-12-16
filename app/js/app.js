@@ -77,7 +77,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v18';
+const draftKey = 'mt-reader-quiz-v19';
 function getDraft(mode) {
   try {
     const q = JSON.parse(localStorage.getItem(draftKey + mode));
@@ -1391,7 +1391,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   if (!isKanaGrammarToken) {
     const senses = [...new Set([...(ctxAnalysis.contextGlosses || []), gl?.meaning_ru, ...(entry?.ru || []), idiom?.meaning_ru]
       .filter(Boolean).map(formatRuGloss))].sort((a,b) => Number(/^\(см\./.test(a)) - Number(/^\(см\./.test(b)));
-    const custom = wState?.ru || senses[0] || '';
+    const custom = (wState?.sentence === paraPlain && wState?.ru) || senses[0] || '';
     meaningHtml += `<label class="sense-label">Перевод для карточки
       <input id="word-sense" list="word-senses" value="${esc(custom)}" placeholder="Свой перевод">
       <datalist id="word-senses">${senses.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist></label>`;
@@ -1531,7 +1531,8 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
           const meta = {
             surface: tok.b && tok.r ? tok.s : dispKanji,
             reading: tok.uncertain ? '' : (tok.r || dispRead),
-            customSense: body.querySelector('#word-sense')?.value !== body.querySelector('#word-sense')?.defaultValue || !!wState?.customSense,
+            sceneSense: ctxAnalysis.contextGlosses?.[0] || '',
+            customSense: body.querySelector('#word-sense')?.value !== body.querySelector('#word-sense')?.defaultValue || (wState?.sentence === paraPlain && !!wState?.customSense),
             ru: body.querySelector('#word-sense')?.value.trim() || '',
             sentence: paraPlain, chapterId: currentChapter.id, pIdx, original: tok.s,
             ...(nextSt === 'learning' && stCur !== 'learning' ? { skills: {} } : {}),
@@ -1844,10 +1845,10 @@ async function finishQuiz() {
       summaryResults.push({ ch, outcome: st.skippedAs, isReview: st.isReview, record: kanjiStates.get(ch) });
       continue;
     }
-    const observations = checkpointObservations(activeQuiz.queue,ch);
+    const observations = checkpointObservations(activeQuiz.queue.filter(q=>!q.disputed),ch);
     if (!observations.length) continue;
     const prev = kanjiStates.get(ch) || { ch, srsBox: 0, reps: 0, lapses: 0 };
-    const {updated,cleanPass} = scheduleCheckpoint(prev,observations,{
+    const {updated,cleanPass,neutral} = scheduleCheckpoint(prev,observations,{
       studyStep:quizStep,chapterId:activeQuiz.chapterId || prev.firstChapterId || '',
       partStart:activeQuiz.partSpan?.start,now
     });
@@ -1856,7 +1857,7 @@ async function finishQuiz() {
     if (savedRec) kanjiStates.set(ch, savedRec);
     summaryResults.push({
       ch,
-      outcome: cleanPass ? 'clean' : 'learning',
+      outcome: neutral ? 'neutral' : cleanPass ? 'clean' : 'learning',
       isReview: st.isReview,
       record: savedRec
     });
@@ -1873,7 +1874,7 @@ async function finishQuiz() {
     const skill = (q.type === 'compound_typing' || q.wholeOnly) ? 'reading' : q.type === 'compound_meaning' ? 'meaning' :
       q.type === 'meaning' ? 'kanjiMeaning' : q.fromNovel ? 'kanjiReading' : 'transfer';
     record(settings, q.assisted ? 'assisted' : skill, q.partial ? 'partial' : q.isCorrect);
-    if (q.source !== 'compound' || (q.assisted && q.isCorrect)) continue;
+    if (q.source !== 'compound' || q.assisted) continue;
     const entry = dict.lookupSurface(q.word, q.wordReading);
     const id = entry?.id || 's:' + q.word;
     const old = wordStates.get(id);
@@ -1981,9 +1982,9 @@ function renderQuizModal() {
 
     const renderSummaryRow = (item) => {
       const tested = activeQuiz.queue.find(q=>q.targets?.includes(item.ch) || q.ch===item.ch);
-      const mean = tested?.word || tested?.transferWord || '';
+      const mean = item.record?.openReviews?.[0]?.word || tested?.word || tested?.transferWord || '';
       const st = kanjiStates.get(item.ch)?.status || 'learning';
-      const quizzesUntil = item.record?.nextReviewStep !== undefined
+      const quizzesUntil = item.record?.nextReviewStep != null
         ? Math.max(1, item.record.nextReviewStep - studyStep + 1)
         : null;
       const stepText = quizzesUntil === 1
@@ -2015,9 +2016,9 @@ function renderQuizModal() {
           <div class="quiz-summary-hero">
             <div class="quiz-sum-score">${firstTries.length ? firstTries.filter(q=>q.isCorrect).length + ' / ' + firstTries.length : 'Без оценки'}</div>
             <div class="quiz-sum-caption">верно с первой попытки без подсказок</div>
-            ${assistedCount ? `<div class="quiz-sum-substat">Вне оценки · ${assistedCount} (подсказки или другие чтения)</div>` : ''}
+            ${assistedCount ? `<div class="quiz-sum-substat">Вне оценки · ${assistedCount} (подсказки, другие чтения или спорные задания)</div>` : ''}
             ${firstTries.some(q=>q.source === 'compound') ? `
-              <div class="quiz-sum-substat">Сочетания и синтез: <strong>${activeQuiz.compoundStats.clean} / ${firstTries.filter(q=>q.source === 'compound').length}</strong> с 1-й попытки</div>
+              <div class="quiz-sum-substat">Сочетания и синтез: <strong>${firstTries.filter(q=>q.source === 'compound' && q.isCorrect).length} / ${firstTries.filter(q=>q.source === 'compound').length}</strong> с 1-й попытки</div>
             ` : ''}
           </div>
           ${cleanItems.length ? `<div class="kanji-section-title">Вспомнил самостоятельно (${cleanItems.length})</div>${cleanItems.map(renderSummaryRow).join('')}` : ''}
@@ -2078,7 +2079,8 @@ function renderQuizModal() {
     return `<div class="quiz-fb-line">${marker}${esc(k.ch)} · ${esc(k.reading)}</div>`;
   }).join('') : '';
   const label = !q.answered ? 'Сверь со своим ответом' : q.alternate ? 'Допустимый вариант. Ниже — целевое чтение'
-    : q.assisted && q.isCorrect ? 'Закрепление · без повышения уровня'
+    : q.disputed ? 'Спорное задание · без оценки'
+    : q.assisted ? 'С подсказкой · без оценки'
     : q.isCorrect ? 'Верно' : q.partial ? 'Частично' : q.unknown ? 'Разберём' : 'Пока не получилось';
   modal.onkeydown = null;
   modal.innerHTML = `<div class="quiz-shell">
@@ -2097,6 +2099,7 @@ function renderQuizModal() {
     <h3>${esc(q.correct)}</h3>
     ${q.wordReading ? `<div>${esc(word)}【${esc(q.wordReading)}】 ${esc(q.wordMeaning || '')}</div>` : ''}
     ${feedback}
+    ${!q.isRetry && !q.disputed ? '<button type="button" class="outline-btn" id="dispute-question">Спорно · не учитывать</button>' : ''}
     ${q.isRetry ? '<p>Повторная попытка не меняет первую оценку.</p>' : ''}
     </div>`}
     ${q.revealed && !q.answered ? selfGrades() : ''}
@@ -2107,6 +2110,13 @@ function renderQuizModal() {
     ${q.answered ? `<div class="quiz-footer"><button class="primary-btn" id="btn-quiz-next">${activeQuiz.idx+1 >= totalQ ? 'Итоги' : 'Далее →'}</button></div>` : ''}
     </div>`;
   $('#btn-quiz-close').onclick = closeQuizModal;
+  const dispute = $('#dispute-question');
+  if (dispute) dispute.onclick = () => {
+    q.disputed = q.assisted = q.answered = true;
+    q.assistedTargets = q.targets;
+    activeQuiz.queue = activeQuiz.queue.filter(x=>!x.isRetry || x.id!==q.id);
+    renderQuizModal();
+  };
   if (q.answered) $('#btn-quiz-next').focus({preventScroll:true});
   const reveal = () => {
     if (!q.revealed) {
@@ -2478,6 +2488,7 @@ function renderFlash() {
   root.insertAdjacentHTML('beforeend', `<div class="card recall-stack">
     <div class="muted-sm">${gap ? 'Восстанови пропуск · ' + esc(card.ru) : meaning ? 'Вспомни значение' : 'Введи чтение'}</div>
     <div class="${gap ? 'study-example' : 'fc-word'}" lang="ja">${esc(prompt)}</div>
+    ${meaning && !task.revealed && card.sentence ? '<div class="study-example" lang="ja">'+esc(card.sentence)+'</div>' : ''}
     ${cue && !task.revealed ? `<div class="muted-sm">${esc(cue)}</div>` : ''}
     ${task.revealed ? `<div aria-live="polite"><strong>${esc(answer)}</strong> · ${esc(card.ru || '')}
       ${card.sentence ? `<div class="study-example" lang="ja">${esc(card.sentence)}</div>` : ''}
@@ -2531,11 +2542,11 @@ function renderFlash() {
       }
       const next = gradeWord(old,skill,result);
       if (gap) next.status = old.status;
-      if (!task.assisted || result !== true) wordStates.set(card.id, await setWordState(card.id,next.status,next));
+      if (!task.assisted) wordStates.set(card.id, await setWordState(card.id,next.status,next));
       record(settings,task.assisted ? 'assisted' : skill,result);
       await saveSettings(settings);
       task.saved = true;
-      task.feedback = task.assisted && result === true ? 'С подсказкой · без повышения уровня' :
+      task.feedback = task.assisted ? 'С подсказкой · без оценки' :
         (result === true ? 'Верно' : result === 'partial' ? 'Частично' : 'Повторим') +
         ' · следующая проверка ' + new Date(next.skills[skill].due).toLocaleString('ru');
       refreshReaderFuriganaAndClasses();

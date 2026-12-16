@@ -999,6 +999,7 @@ async function main() {
 
   // Only normalize reviewed readings. Author ruby always takes precedence.
   const fixedReadings = new Map(Object.entries({
+    '敵方':'てきがた',
     一人:'ひとり', 二人:'ふたり', 一人で:'ひとりで', 四人:'よにん', '４人':'よにん',
     一件:'いっけん', 一歩:'いっぽ', 一ヶ月:'いっかげつ', 被告人:'ひこくにん',
     王都:'おうと', 人気者:'にんきもの', 数日:'すうじつ', 数日後:'すうじつご',
@@ -1216,6 +1217,14 @@ async function main() {
       tokens.push(tok);
     }
 
+    // Preserve explicit author ruby. Only join confirmed lexical boundaries.
+    for (let i = 0; i + 1 < tokens.length; i++) {
+      const a = tokens[i], b = tokens[i+1];
+      if (a.author || b.author || a.g || b.g || a.idm != null || b.idm != null) continue;
+      if (a.b && a.r && /^(叩か|倒さ)$/.test(a.s) && b.b === 'れる' && /^れ[ぁ-ゖ]*$/.test(b.s)) {
+        tokens.splice(i,2,{...a,s:a.s+b.s,r:a.r+b.s,rs:['пассив',...(b.rs || [])]});
+      }
+    }
     return idioms.length ? { t: tokens, idioms } : { t: tokens };
   }
 
@@ -1355,13 +1364,13 @@ async function main() {
         if (tok.p) continue;
         const entry = dictById.get(tok.d);
         const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
-        if (!tok.uncertain && reading && hasKanji(tok.s)) {
+        if (!tok.uncertain && /^[ぁ-ゖー]+$/.test(reading) && hasKanji(tok.s)) {
           const key = tok.s + '|' + reading;
           if (!studyPairs.has(key)) {
             const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
             const sense = ctx.contextGlosses[0] || '';
             const at = toks.indexOf(tok);
-            const phrase = tok.s.length === 1 ? toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('') : '';
+            const phrase = tok.s.length === 1 || sense || tok.rs?.includes('пассив') ? toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('') : '';
             studyPairs.set(key,[tok.s,reading,tok.d || '',chIdx,pIdx,formatRuGloss(sense),phrase]);
           }
         }

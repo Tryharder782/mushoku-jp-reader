@@ -849,6 +849,47 @@ async function main() {
   const result = scheduleCheckpoint({ch:'鏡'},checkpointObservations([{...whole,answered:true,isCorrect:true}],'鏡'),ctx17);
   assert(!result.updated.readings['めがね']);
   console.log('✓ v18 checked external forms and exact text readings against the study index.');
+  // P0: independent evidence per word/reading/skill and delayed correction.
+  const day = 86400000;
+  const assess = (prev,q,step) => scheduleCheckpoint(prev,
+    checkpointObservations([{answered:true,...q}],prev.ch),{studyStep:step, now:step*day}).updated;
+  const miss = {type:'transfer_reading',ch:'首',transferWord:'首相',wordReading:'しゅしょう',
+    correct:'しゅ',source:'srs',isCorrect:false};
+  const failedReading = assess({ch:'首'},miss,1);
+  const retryDeck = (state,now)=>buildSrsReviewDeck({dict:store,kanjiStates:new Map([[state.ch,state]]),studyStep:18,now});
+  assert.equal(retryDeck(failedReading,day+1000).totalDue,0);
+  const again = retryDeck(failedReading,day*2).questions[0];
+  assert(again.exactRetry && again.transferWord==='首相' && again.correct==='しゅ');
+  const other = assess(failedReading,{...miss,transferWord:'首輪',wordReading:'くびわ',correct:'くび',isCorrect:true},2);
+  const meaning = {type:'meaning',ch:'首',transferWord:'首相',transferReading:'しゅしょう',
+    correct:'премьер-министр',transferMeaning:'премьер-министр',isCorrect:true};
+  const afterMeaning = assess(other,meaning,3);
+  assert.equal(afterMeaning.status,'learning');
+  assert.equal(afterMeaning.openReviews.length,1);
+  assert.equal(assess(afterMeaning,{...again,isCorrect:true},4).openReviews.length,0);
+  const two = assess(failedReading,{...meaning,isCorrect:false},2);
+  assert.equal(two.openReviews.length,2);
+  const remaining = assess(two,{...again,isCorrect:true},3);
+  assert.equal(retryDeck(remaining,day*4).questions[0].type,'meaning');
+  for (const isCorrect of [true,false]) {
+    const aided = assess(failedReading,{...miss,isCorrect,assisted:true},2);
+    assert.equal(aided.lapses,failedReading.lapses);
+    assert.deepEqual(aided.readings,failedReading.readings);
+    assert.deepEqual(aided.wordSkills,failedReading.wordSkills);
+    assert.equal(aided.openReviews.length,1);
+  }
+  const glassesAgain = assess(result.updated,{...whole,isCorrect:true},6);
+  assert.equal(glassesAgain.status,'learning');
+  assert.equal(Object.values(glassesAgain.wordSkills)[0].hits,2);
+  assert.equal(studyEvidence('選手','せんしゅ',store)?.gloss,'');
+  assert(!studyEvidence('共和国','・・・',store));
+  assert.equal(studyEvidence('首相','しゅしょう',store)?.gloss,'премьер-министр');
+  const localCard = {surface:'前',reading:'まえ',sentence:'子供の前で'};
+  assert.equal(studyCard(localCard,store).ru,'перед, в присутствии');
+  assert.equal(studyCard({...localCard,sentence:'半年ほど前'},store).ru,'назад, тому назад');
+  assert.match(studyCard({surface:'目',reading:'め',sentence:'１枚目は'},store).ru,/порядковый/);
+  for (const pair of ['敵方|てきがた','叩かれた|たたかれた','倒され|たおされ']) assert(pairKeys.has(pair),pair);
+  console.log('✓ v19 P0 exact retries, neutral assistance, whole words, gloss and context');
   let partsChecked = 0;
   const readings = {一件:'いっけん', 一歩:'いっぽ', 被告人:'ひこくにん', 王都:'おうと'};
   for (const meta of manifest.chapters) {
@@ -864,7 +905,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v18') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v18 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v19') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v19 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

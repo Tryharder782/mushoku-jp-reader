@@ -182,6 +182,8 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
     else if (left.endsWith('の')) local = 'перед, в присутствии';
     else if (immNext?.s === 'に' && /[うくぐすつぬぶむる]$/.test(left)) local = 'до того как…';
   }
+  if (tok?.s === '目' && /[0-9０-９一二三四五六七八九十百]+(?:枚|回|度|人|日|年|週|冊|番|本|個|時間)$/.test(left))
+    local = 'порядковый суффикс (который по счёту)';
   if (local) {
     contextLabel = glossary ? 'термин мира романа' : 'предполагаемый смысл';
     contextGlosses.splice(0, contextGlosses.length, local);
