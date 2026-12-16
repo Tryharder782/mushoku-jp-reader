@@ -198,6 +198,29 @@ function cleanRuGloss(text) {
   return s.trim();
 }
 
+function stripBalancedParens(str) {
+  let prev;
+  let cur = str;
+  do {
+    prev = cur;
+    cur = cur.replace(/\([^()]*\)/g, '');
+  } while (cur !== prev);
+  return cur;
+}
+
+function isWarodaiNoiseGloss(text) {
+  const s = String(text || '').trim();
+  if (!s) return true;
+  if (/^\d+\.?$/.test(s)) return true;
+  if (/^\{?[～~]する\}?$/.test(s)) return true;
+  if (/^(?:\d+[.)]\s*)?(?:как 2-й\s+)?\([^)]*:\)\s*$/i.test(s)) return true;
+  const stripped = stripBalancedParens(s)
+    .replace(/^\d+[.)]\s*/, '')
+    .replace(/\{[^}]*\}/g, '')
+    .trim();
+  return !/[А-Яа-яЁёA-Za-z]/.test(stripped);
+}
+
 function cleanKanjiSingleRuMeaning(raw) {
   let s = raw.replace(/^\d+[.)]\s*/, '').replace(/\{[^}]*\}/g, '').replace(/\s+/g, ' ').trim();
   const withoutParens = s.replace(/\s*\([^)]*\)/g, '').trim();
@@ -445,19 +468,21 @@ async function main() {
 
     if (!kanaForms.length) continue;
 
-    const ruGlosses = [];
+    const rawRuGlosses = [];
     if (rw) {
       for (const s of rw.sense) {
         for (const g of s.gloss || []) {
           if (g.lang === 'rus') {
             const clean = cleanRuGloss(g.text);
-            if (clean && !ruGlosses.includes(clean)) ruGlosses.push(clean);
+            if (clean && !rawRuGlosses.includes(clean)) rawRuGlosses.push(clean);
           }
-          if (ruGlosses.length >= 5) break;
+          if (rawRuGlosses.length >= 12) break;
         }
-        if (ruGlosses.length >= 5) break;
+        if (rawRuGlosses.length >= 12) break;
       }
     }
+    const cleanRuFiltered = rawRuGlosses.filter((g) => !isWarodaiNoiseGloss(g));
+    const ruGlosses = (cleanRuFiltered.length ? cleanRuFiltered : rawRuGlosses).slice(0, 5);
     const enGlosses = [];
     if (!ruGlosses.length && ew) {
       for (const s of ew.sense) {
@@ -645,11 +670,12 @@ async function main() {
   console.log(`Cross-entry RU inheritance filled ${inheritedCount} entries (strict kanji+reading & adv -to).`);
 
   // Warodai "(см.) target" and "(кн. см.) target" cross-reference cleanup & expansion
-  const xrefRe = /^(?:(\d+[.)])\s*)?(?:\{[^}]+\}\s*)?\((?:[^()]*\s+)?см\.\)\s*([ぁ-ゖァ-ヶー]+)(?:【([^】]+)】)?(?:\s+\d+)?$/;
+  const xrefRe = /^(?:(\d+[.)])\s*)?(?:\{[^}]+\}\s*)?\((?:[^()]*\s+)?см\.\)\s*…*([ぁ-ゖァ-ヶー]+)(?:【([^】]+)】)?(?:\s*\([^)]*\))?(?:\s+\d+)?$/;
   let xrefResolved = 0;
   for (const e of dictEntries) {
     if (!e.ru || !e.ru.length) continue;
     const selfRead = katakanaToHiragana(e.r);
+    const hasRealGloss = e.ru.some((rg) => !xrefRe.test(rg) && !/см\.\)/.test(rg));
     const nextRu = [];
     for (const g of e.ru) {
       const m = g.match(xrefRe);
@@ -660,7 +686,7 @@ async function main() {
       const targetRead = katakanaToHiragana(m[2]);
       const targetKanji = m[3] || '';
       if (targetRead === selfRead && (!targetKanji || (e.k || []).includes(targetKanji))) {
-        // Pure self-reference like "(см.) あせび" or "(см.) いかにも" -> drop if we have real glosses
+        // Pure self-reference like "(см.) あせび" or "(см.) いかにも" -> drop
         continue;
       }
       const pool = (targetKanji ? bySurface.get(targetKanji) : null) || bySurface.get(targetRead) || [];
@@ -677,7 +703,8 @@ async function main() {
           continue;
         }
       }
-      if (!nextRu.includes(g)) nextRu.push(g);
+      // Drop redundant unresolved "(см.)" when real Russian glosses already exist on this entry
+      if (!hasRealGloss && !nextRu.includes(g)) nextRu.push(g);
     }
     if (nextRu.length) e.ru = nextRu.slice(0, 5);
   }
@@ -875,11 +902,12 @@ async function main() {
 
   const expectedPosSet = (posHint, posDetail1) => {
     if (posHint === '助詞') return new Set(['prt']);
-    if (posHint === '助動詞') return new Set(['aux-v', 'aux', 'exp', 'v5', 'v1']);
+    if (posHint === '助動詞') return new Set(['aux-v', 'aux', 'exp', 'adj-i']);
     if (posHint === '接続詞') return new Set(['conj', 'exp']);
     if (posHint === '副詞') return new Set(['adv', 'exp']);
     if (posHint === '連体詞') return new Set(['adj-pn', 'exp']);
     if (posHint === '感動詞') return new Set(['int', 'exp']);
+    if (posHint === '接頭詞') return new Set(['pref', 'n']);
     if (posHint === '動詞') return new Set(['v5', 'v1', 'vs', 'vk', 'exp']);
     if (posHint === '形容詞') return new Set(['adj-i']);
     if (posHint === '名詞') {
@@ -896,7 +924,7 @@ async function main() {
   const scoreCandidate = (e, cand, readingHira, posHint, posDetail1) => {
     let sc = 0;
     const exp = expectedPosSet(posHint, posDetail1);
-    const strictGrammar = posHint === '助詞' || posHint === '助動詞' || posHint === '接続詞' || posHint === '感動詞' || posDetail1 === '接尾';
+    const strictGrammar = posHint === '助詞' || posHint === '助動詞' || posHint === '接続詞' || posHint === '感動詞' || posHint === '接頭詞' || posDetail1 === '接尾';
     if (exp) {
       if (exp.has(e.pos)) sc += 35;
       else if (strictGrammar) sc -= 35;
@@ -909,9 +937,13 @@ async function main() {
       const eHira = katakanaToHiragana(e.r);
       const eAltHiras = (e.ra || []).map((x) => katakanaToHiragana(x));
       const eStem = eHira.length > 1 ? eHira.slice(0, -1) : eHira;
-      const isInflecting = posHint === '動詞' || posHint === '形容詞';
-      if (eHira === readingHira || eAltHiras.includes(readingHira)) {
+      const isInflecting = posHint === '動詞' || posHint === '形容詞' || posHint === '助動詞';
+      const altIdx = eAltHiras.indexOf(readingHira);
+      const isRareAlt = altIdx >= 0 && Array.isArray(e.rr) && e.rr.includes(altIdx + 1);
+      if (eHira === readingHira) {
         sc += 65;
+      } else if (altIdx >= 0) {
+        sc += isRareAlt ? -40 : 65;
       } else if (
         isInflecting &&
         eHira.endsWith('する') &&
@@ -947,7 +979,28 @@ async function main() {
     return sc;
   };
 
-  const pickDict = (surf, basic, readingHira, posHint, posDetail1) => {
+  const pickDict = (surf, basic, readingHira, posHint, posDetail1, left = '', right = '') => {
+    if (surf === 'ならない' && basic === 'なる') {
+      if (/(?:ては|では|ねば|なければ|なきゃ|ちゃ|じゃ|なくては)$/.test(left)) {
+        const prohib = byIdOrSurface('2083990', 'ならない');
+        if (prohib) return prohib;
+      }
+      const naru = bySurface.get('なる')?.find((e) => e.id === 'ov-116') || bySurface.get('なる')?.find((e) => e.pos === 'v5' && !e.k?.length && e.r === 'なる');
+      if (naru) return naru;
+    }
+    if (!hasKanji(surf) && basic === 'つける' && posHint === '動詞') {
+      const isLight = /(?:火|明かり|灯|電気|ランプ|松明|ろうそく|ロウソク|蝋燭)[をがはも]?$/.test(left);
+      const targetId = isLight ? '1610400' : '1495770';
+      const preferred = (bySurface.get('つける') || []).find((e) => e.id === targetId);
+      if (preferred) return preferred;
+    }
+    if (!hasKanji(surf) && basic === 'すむ' && posHint === '動詞') {
+      if (/(?:タダでは|ただでは|これでは|それでは|ずに)$/.test(left)) {
+        const sumu = (bySurface.get('すむ') || []).find((e) => e.id === '1295070');
+        if (sumu) return sumu;
+      }
+    }
+
     const baseCands = [surf, basic].filter(Boolean);
     if (posHint === '動詞' && basic) {
       if (basic.endsWith('す') && !basic.endsWith('する')) baseCands.push(`${basic}る`);
@@ -957,22 +1010,18 @@ async function main() {
       if (surf) baseCands.push(katakanaToHiragana(surf));
       if (basic) baseCands.push(katakanaToHiragana(basic));
     }
-    let trimmedToBase = null;
-    if (posHint === '副詞' && surf && surf.endsWith('と') && surf.length >= 2) {
-      trimmedToBase = surf.slice(0, -1);
-      baseCands.push(trimmedToBase);
-    }
     const candidates = [...new Set(baseCands)];
     let best = null;
     let bestScore = -999;
     for (const cand of candidates) {
       const list = bySurface.get(cand);
       if (!list || !list.length) continue;
-      const effReading = (cand === trimmedToBase && readingHira?.endsWith('と'))
-        ? readingHira.slice(0, -1)
-        : readingHira;
       for (const e of list) {
-        const sc = scoreCandidate(e, cand, effReading, posHint, posDetail1);
+        let sc = scoreCandidate(e, cand, readingHira, posHint, posDetail1);
+        if (posHint === '動詞' && basic === '来る' && surf !== '来る' && surf !== 'きたる') {
+          if (e.pos === 'vk' || e.id === '1547720') sc += 40;
+          else if (e.id === '1591270') sc -= 60;
+        }
         if (sc > bestScore) {
           bestScore = sc;
           best = e;
@@ -980,6 +1029,23 @@ async function main() {
       }
     }
     if (best) return best;
+
+    // Only trim adverb trailing と as a fallback when direct forms failed
+    if (posHint === '副詞' && surf && surf.endsWith('と') && surf.length >= 2) {
+      const trimmed = surf.slice(0, -1);
+      const list = bySurface.get(trimmed);
+      if (list && list.length) {
+        const effReading = readingHira?.endsWith('と') ? readingHira.slice(0, -1) : readingHira;
+        for (const e of list) {
+          const sc = scoreCandidate(e, trimmed, effReading, posHint, posDetail1);
+          if (sc > bestScore) {
+            bestScore = sc;
+            best = e;
+          }
+        }
+        if (best) return best;
+      }
+    }
 
     const deconvs = deconjugate(surf);
     for (const d of deconvs) {
@@ -996,6 +1062,9 @@ async function main() {
     }
     return null;
   };
+  function byIdOrSurface(id, surf) {
+    return (bySurface.get(surf) || []).find((e) => e.id === id) || null;
+  }
 
   // Only normalize reviewed readings. Author ruby always takes precedence.
   const fixedReadings = new Map(Object.entries({
@@ -1013,7 +1082,10 @@ async function main() {
     籠城:'ろうじょう', 田舎者:'いなかもの', 勇猛:'ゆうもう', 魔導:'まどう', 真っ二つ:'まっぷたつ',
     総大将:'そうだいしょう', 何千:'なんぜん', 心配性:'しんぱいしょう', 殺人鬼:'さつじんき',
     '２０歳':'はたち', '１０日':'とおか', 今朝方:'けさがた', 炊事場:'すいじば',
-    一箇所:'いっかしょ', 運動不足:'うんどうぶそく', 物見櫓:'ものみやぐら', 配達人:'はいたつにん'
+    一箇所:'いっかしょ', 運動不足:'うんどうぶそく', 物見櫓:'ものみやぐら', 配達人:'はいたつにん',
+    二つ名:'ふたつな', 剣聖:'けんせい', いつも通り:'いつもどおり', 前王:'ぜんおう',
+    前国王:'ぜんこくおう', 力加減:'ちからかげん', お咎め無し:'おとがめなし', 賞金首:'しょうきんくび',
+    騎士団:'きしだん', 敵対国:'てきたいこく', 難易度:'なんいど', 先ほど:'さきほど'
   }));
 
   function mergeAndBuildParagraph(rawPara, kToks) {
@@ -1036,11 +1108,51 @@ async function main() {
       rawItems.push({ kt, start, end });
     }
 
-    // Step A: Merge glossary terms, author <ruby> spans, compound nouns/counters, and conjugated verb+auxiliaries cleanly
+    const hasRubyConflict = (fromIdx, toIdx) => {
+      for (let k = fromIdx; k <= toIdx; k++) {
+        const rbHere = rubyByStart.get(rawItems[k].start);
+        if (rbHere && (k > fromIdx || rbHere.end > rawItems[fromIdx].end)) return true;
+      }
+      return false;
+    };
+
+    const consumeAuxChain = (startIdx, initSurf, initRead, stemPos) => {
+      let endIdx = startIdx;
+      let combinedSurf = initSurf;
+      let combinedRead = initRead;
+      while (endIdx + 1 < rawItems.length) {
+        if (rubyByStart.has(rawItems[endIdx + 1].start)) break;
+        const nxt = rawItems[endIdx + 1].kt;
+        const nxt2 = rawItems[endIdx + 2]?.kt;
+        const nxt3 = rawItems[endIdx + 3]?.kt;
+        // Do not swallow やめたまえ's た+ま+え or 立ち行きませぬ's ませ+ぬ into the verb
+        if (nxt.surface_form === 'た' && nxt2?.surface_form === 'ま' && nxt2?.pos === 'フィラー' && nxt3?.surface_form === 'え' && nxt3?.pos === 'フィラー') {
+          break;
+        }
+        if (nxt.surface_form === 'ませ' && nxt.basic_form === 'ませる' && nxt2?.surface_form === 'ぬ') {
+          break;
+        }
+        const isAux = nxt.pos === '助動詞' ||
+          (nxt.pos === '助詞' && nxt.pos_detail_1 === '接続助詞' && ['て', 'で'].includes(nxt.surface_form)) ||
+          (nxt.pos === '動詞' && nxt.pos_detail_1 === '非自立' && ['いる', 'いた', 'い', 'ある', 'おく', 'しまう', 'みる', 'くる', 'いく'].includes(nxt.basic_form));
+        if (!isAux) break;
+        if (['だ', 'です', 'だろう', 'らしい', 'ようだ'].includes(nxt.basic_form) && stemPos === '動詞') break;
+        combinedSurf += nxt.surface_form;
+        if (nxt.reading) combinedRead += katakanaToHiragana(nxt.reading);
+        endIdx++;
+      }
+      return { endIdx, combinedSurf, combinedRead };
+    };
+
+    // Step A: Merge glossary terms, author <ruby> spans, broken Kuromoji splits, compound nouns/counters, and conjugated verb+auxiliaries cleanly
     const merged = [];
     let i = 0;
     while (i < rawItems.length) {
       const cur = rawItems[i];
+      const s0 = cur.kt.surface_form;
+      const s1 = rawItems[i + 1]?.kt.surface_form || '';
+      const s2 = rawItems[i + 2]?.kt.surface_form || '';
+      const s3 = rawItems[i + 3]?.kt.surface_form || '';
 
       // 1. Check author <ruby> span starting here
       const rb = rubyByStart.get(cur.start);
@@ -1091,18 +1203,123 @@ async function main() {
         }
       }
 
+      // 2.5 Fix systematic Kuromoji splits (only when no author ruby spans across them)
+      if (s0 === '言い訳' && s1 === 'が' && s2 === 'まし' && s3 === 'い' && !hasRubyConflict(i, i + 3)) {
+        merged.push({
+          surf: '言い訳がましい',
+          start: cur.start,
+          end: rawItems[i + 3].end,
+          basic: '言い訳がましい',
+          reading: 'いいわけがましい',
+          pos: '形容詞',
+          posDetail1: '自立'
+        });
+        i += 4;
+        continue;
+      }
+      if (s0 === 'イラ' && /^つ(?:い|く|き|か)$/.test(s1) && rawItems[i + 1].kt.pos === '動詞' && !hasRubyConflict(i, i + 1)) {
+        const { endIdx, combinedSurf, combinedRead } = consumeAuxChain(i + 1, s0 + s1, 'いら' + katakanaToHiragana(rawItems[i + 1].kt.reading || s1), '動詞');
+        merged.push({ surf: combinedSurf, start: cur.start, end: rawItems[endIdx].end, basic: 'イラつく', reading: combinedRead, pos: '動詞', posDetail1: '自立' });
+        i = endIdx + 1;
+        continue;
+      }
+      if (s0 === '欲' && rawItems[i].kt.pos_detail_1 === 'サ変接続' && (katakanaToHiragana(cur.kt.reading || '') === 'ほっ' || s1 === 'し' || s1 === 'する' || s1 === 'すれ') && ['し', 'する', 'すれ', 'さ'].includes(s1) && !hasRubyConflict(i, i + 1)) {
+        const { endIdx, combinedSurf, combinedRead } = consumeAuxChain(i + 1, s0 + s1, 'ほっ' + katakanaToHiragana(rawItems[i + 1].kt.reading || s1), '動詞');
+        merged.push({ surf: combinedSurf, start: cur.start, end: rawItems[endIdx].end, basic: '欲する', reading: combinedRead, pos: '動詞', posDetail1: '自立' });
+        i = endIdx + 1;
+        continue;
+      }
+      if (s0 === '攻め' && rawItems[i].kt.basic_form === '攻める' && rawItems[i + 1]?.kt.basic_form === '入る' && /^入[らりるっれ]/.test(s1) && !hasRubyConflict(i, i + 1)) {
+        const stemRead = katakanaToHiragana(rawItems[i + 1].kt.reading || '').replace(/^はい/, 'い');
+        const { endIdx, combinedSurf, combinedRead } = consumeAuxChain(i + 1, s0 + s1, 'せめ' + stemRead, '動詞');
+        merged.push({ surf: combinedSurf, start: cur.start, end: rawItems[endIdx].end, basic: '攻め入る', reading: combinedRead, pos: '動詞', posDetail1: '自立' });
+        i = endIdx + 1;
+        continue;
+      }
+      if (s0 === 'いい' && cur.kt.pos === '形容詞' && /^忘れ/.test(s1) && rawItems[i + 1].kt.pos === '動詞' && !hasRubyConflict(i, i + 1)) {
+        const { endIdx, combinedSurf, combinedRead } = consumeAuxChain(i + 1, s0 + s1, 'いい' + katakanaToHiragana(rawItems[i + 1].kt.reading || s1), '動詞');
+        merged.push({ surf: combinedSurf, start: cur.start, end: rawItems[endIdx].end, basic: '言い忘れる', reading: combinedRead, pos: '動詞', posDetail1: '自立' });
+        i = endIdx + 1;
+        continue;
+      }
+      if (s0 === 'いつも' && s1 === '通り' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'いつも通り', start: cur.start, end: rawItems[i + 1].end, basic: 'いつも通り', reading: 'いつもどおり', pos: '副詞', posDetail1: '一般' });
+        i += 2;
+        continue;
+      }
+      if (s0 === '先' && s1 === 'ほど' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: '先ほど', start: cur.start, end: rawItems[i + 1].end, basic: '先ほど', reading: 'さきほど', pos: '名詞', posDetail1: '副詞可能' });
+        i += 2;
+        continue;
+      }
+      if (s0 === 'とは' && s1 === 'いえ' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'とはいえ', start: cur.start, end: rawItems[i + 1].end, basic: 'とはいえ', reading: 'とはいえ', pos: '接続詞', posDetail1: '*' });
+        i += 2;
+        continue;
+      }
+      if (s0 === 'と' && s1 === 'は' && s2 === 'いえ' && !hasRubyConflict(i, i + 2)) {
+        merged.push({ surf: 'とはいえ', start: cur.start, end: rawItems[i + 2].end, basic: 'とはいえ', reading: 'とはいえ', pos: '接続詞', posDetail1: '*' });
+        i += 3;
+        continue;
+      }
+      if (s0 === 'そう' && s1 === 'いえ' && s2 === 'ば' && !hasRubyConflict(i, i + 2)) {
+        merged.push({ surf: 'そういえば', start: cur.start, end: rawItems[i + 2].end, basic: 'そういえば', reading: 'そういえば', pos: '接続詞', posDetail1: '*' });
+        i += 3;
+        continue;
+      }
+      if (s0 === 'てこ' && s1 === 'と' && s2 === 'は' && !hasRubyConflict(i, i + 2)) {
+        merged.push({ surf: 'てことは', start: cur.start, end: rawItems[i + 2].end, basic: 'てことは', reading: 'てことは', pos: '接続詞', posDetail1: '*' });
+        i += 3;
+        continue;
+      }
+      if (s0 === 'どうして' && s1 === 'たん' && /^(?:だろ|だ|です)/.test(s2) && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'どう', start: cur.start, end: cur.start + 2, basic: 'どう', reading: 'どう', pos: '副詞', posDetail1: '助詞類接続' });
+        merged.push({ surf: 'してた', start: cur.start + 2, end: cur.start + 5, basic: 'する', reading: 'してた', pos: '動詞', posDetail1: '自立' });
+        merged.push({ surf: 'ん', start: cur.start + 5, end: rawItems[i + 1].end, basic: 'ん', reading: 'ん', pos: '名詞', posDetail1: '非自立' });
+        i += 2;
+        continue;
+      }
+      if (s0 === 'パッ' && s1 === 'クリ' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'パックリ', start: cur.start, end: rawItems[i + 1].end, basic: 'パックリ', reading: 'ぱっくり', pos: '副詞', posDetail1: '一般' });
+        i += 2;
+        continue;
+      }
+      if (s0 === 'そっ' && s1 === 'か' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'そっか', start: cur.start, end: rawItems[i + 1].end, basic: 'そっか', reading: 'そっか', pos: '感動詞', posDetail1: '*' });
+        i += 2;
+        continue;
+      }
+      if (s0 === 'あり' && s1 === 'うる' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'ありうる', start: cur.start, end: rawItems[i + 1].end, basic: 'ありうる', reading: 'ありうる', pos: '動詞', posDetail1: '自立' });
+        i += 2;
+        continue;
+      }
+      if (cur.kt.pos === '動詞' && s1 === 'た' && s2 === 'ま' && rawItems[i + 2]?.kt.pos === 'フィラー' && s3 === 'え' && rawItems[i + 3]?.kt.pos === 'フィラー' && !hasRubyConflict(i, i + 3)) {
+        merged.push({ surf: s0, start: cur.start, end: cur.end, basic: cur.kt.basic_form !== '*' ? cur.kt.basic_form : s0, reading: katakanaToHiragana(cur.kt.reading || s0), pos: '動詞', posDetail1: cur.kt.pos_detail_1 });
+        merged.push({ surf: 'たまえ', start: rawItems[i + 1].start, end: rawItems[i + 3].end, basic: 'たまえ', reading: 'たまえ', pos: '助動詞', posDetail1: '*' });
+        i += 4;
+        continue;
+      }
+      if (s0 === 'ませ' && cur.kt.basic_form === 'ませる' && s1 === 'ぬ' && !hasRubyConflict(i, i + 1)) {
+        merged.push({ surf: 'ませぬ', start: cur.start, end: rawItems[i + 1].end, basic: 'ませぬ', reading: 'ませぬ', pos: '助動詞', posDetail1: '*' });
+        i += 2;
+        continue;
+      }
+
       // 3. Merge compound nouns/counters/keigo verbs (e.g. 研究+棟 -> 研究棟, 三+人 -> 三人, ござい+ます -> ございます)
       if (cur.kt.pos === '名詞' || cur.kt.pos === '接頭詞' || cur.kt.surface_form === 'ござい') {
         let mergedComp = null;
         for (const spanLen of [3, 2]) {
           if (i + spanLen > rawItems.length) continue;
+          if (hasRubyConflict(i, i + spanLen - 1)) continue;
           const slice = rawItems.slice(i, i + spanLen);
-          const allMergeable = slice.every((it) => {
+          const allMergeable = slice.every((it, idx) => {
             const p = it.kt.pos;
             const d1 = it.kt.pos_detail_1;
             if (p === '記号' || p === '助詞' || p === '接続詞') return false;
             if (d1 === '代名詞' || d1 === '非自立') return false;
-            return p === '名詞' || p === '接頭詞' || p === '助動詞' || it.kt.surface_form === 'ござい';
+            if (p === '助動詞') return idx > 0 && slice[0].kt.surface_form === 'ござい';
+            return p === '名詞' || p === '接頭詞' || it.kt.surface_form === 'ござい';
           });
           if (!allMergeable) continue;
           const combSurf = slice.map((it) => it.kt.surface_form).join('');
@@ -1128,30 +1345,22 @@ async function main() {
         }
       }
 
-      // 4. Merge Verb/Adj + Auxiliary chains (e.g. かかっ + た -> かかった, い + なく + なっ + た)
-      const isInflecting = cur.kt.pos === '動詞' || cur.kt.pos === '形容詞';
+      // 4. Merge Verb/Adj + Auxiliary chains (e.g. かかっ + た -> かかった, あっ + た -> あった, い + なく + なっ + た)
+      const isInflecting =
+        cur.kt.pos === '動詞' ||
+        cur.kt.pos === '形容詞' ||
+        (cur.kt.pos === '助動詞' && cur.kt.basic_form === 'ある' && cur.kt.surface_form === 'あっ');
       if (isInflecting) {
-        let endIdx = i;
-        let combinedSurf = cur.kt.surface_form;
-        let combinedRead = cur.kt.reading ? katakanaToHiragana(cur.kt.reading) : '';
-        while (endIdx + 1 < rawItems.length) {
-          const nxt = rawItems[endIdx + 1].kt;
-          const isAux = nxt.pos === '助動詞' ||
-            (nxt.pos === '助詞' && nxt.pos_detail_1 === '接続助詞' && ['て', 'で'].includes(nxt.surface_form)) ||
-            (nxt.pos === '動詞' && nxt.pos_detail_1 === '非自立' && ['いる', 'いた', 'い', 'ある', 'おく', 'しまう', 'みる', 'くる', 'いく'].includes(nxt.basic_form));
-          if (!isAux) break;
-          if (['だ', 'です', 'だろう', 'らしい', 'ようだ'].includes(nxt.basic_form) && cur.kt.pos === '動詞') break;
-          combinedSurf += nxt.surface_form;
-          if (nxt.reading) combinedRead += katakanaToHiragana(nxt.reading);
-          endIdx++;
-        }
+        const initRead = cur.kt.reading ? katakanaToHiragana(cur.kt.reading) : '';
+        const stemPos = cur.kt.pos === '形容詞' ? '形容詞' : '動詞';
+        const { endIdx, combinedSurf, combinedRead } = consumeAuxChain(i, cur.kt.surface_form, initRead, stemPos);
         merged.push({
           surf: combinedSurf,
           start: cur.start,
           end: rawItems[endIdx].end,
           basic: cur.kt.basic_form && cur.kt.basic_form !== '*' ? cur.kt.basic_form : combinedSurf,
           reading: combinedRead,
-          pos: cur.kt.pos,
+          pos: stemPos,
           posDetail1: cur.kt.pos_detail_1
         });
         i = endIdx + 1;
@@ -1173,17 +1382,89 @@ async function main() {
     // Build final compact tokens
     const tokens = [];
     for (const m of merged) {
-      if (m.pos === '記号' || /^[\s\u3000、。！？「」『』（）()…‥・―—〜～,.!?]+$/.test(m.surf)) {
+      if (m.pos === '記号' || /^[\s\u3000、。！？「」『』（）()…‥・―—〜～,.!?\-]+$/.test(m.surf)) {
         tokens.push({ s: m.surf, p: 1 });
         continue;
+      }
+
+      const left = text.slice(0, m.start);
+      const right = text.slice(m.end);
+      // Stutter single-kana repetition like 「ど、どうしました？」 -> treat stutter prefix as punctuation/no dict pollution
+      if (/^[ぁ-ゖ]$/.test(m.surf) && right.startsWith('、' + m.surf) && (left === '' || /[「『（\s、。！？]$/.test(left))) {
+        tokens.push({ s: m.surf, p: 1 });
+        continue;
+      }
+
+      // Single-token Kuromoji fixes before dictionary lookup
+      if (!m.forcedRuby) {
+        if (m.surf === 'いい' && m.pos === '動詞' && m.basic === 'いう' && /^(?:でしょ|でしょう|だろう|です|だ|な|ね|よ|か|が|けど|。|」|$)/.test(right)) {
+          m.pos = '形容詞';
+          m.basic = 'いい';
+        }
+        if (/^行っ/.test(m.surf) && m.basic === '行う') {
+          if (/(?:てき|てく|てお|てみ|たり)/.test(m.surf) || /^(?:まいり|参り|参れ|たり|も|大丈夫|時|事|アスラ)/.test(right) || /(?:一人で|三人で|このまま|上を|には|こないだ)$/.test(left) || /(?:俺|わたし|私)が$/.test(left)) {
+            m.basic = '行く';
+            m.reading = m.reading.replace(/^おこなっ/, 'いっ');
+          }
+        }
+        if (/^通っ/.test(m.surf) && m.basic === '通う') {
+          if (/(?:筋|スジ|街道)[はがのも]$/.test(left) || /^(?:通路|道|のと同じ|どのループ)/.test(right) || /てきた$/.test(m.surf)) {
+            m.basic = '通る';
+            m.reading = m.reading.replace(/^かよっ/, 'とおっ');
+          }
+        }
+        if (m.surf === 'ふむ' && m.pos === '動詞' && (left === '' || /[「『、。\s]$/.test(left)) && (right === '' || /^[」』、。…！？\s]/.test(right))) {
+          m.pos = '感動詞';
+          m.basic = 'ふむ';
+        }
+        if (m.surf === 'いつか' && m.pos === '名詞' && !/月$/.test(left) && !/^[間目]/.test(right)) {
+          m.pos = '副詞';
+        }
+        if (!hasKanji(m.surf) && m.basic === 'なれる' && /く$/.test(left)) {
+          m.basic = 'なる';
+          m.extraReason = 'потенциал';
+        }
+        if (m.surf === 'あれ' && right.startsWith('？') && (left === '' || /[「『\s。]$/.test(left))) {
+          m.pos = '感動詞';
+          m.basic = 'あれ';
+        }
+        if (m.surf === 'む' && m.pos === '名詞' && (left === '' || /[「『、。\s…]$/.test(left)) && (right === '' || /^[」』、。…！？\s]/.test(right))) {
+          m.pos = '感動詞';
+          m.basic = 'む';
+        }
+        if (m.surf === 'よし' && m.pos === '副詞' && (left === '' || /[「『、。\s]$/.test(left)) && /^[、！。]/.test(right)) {
+          m.pos = '形容詞';
+          m.basic = 'よし';
+        }
+        if (m.surf === '例え' && m.pos === '動詞' && m.basic === '例える' && !/[にを]$/.test(left)) {
+          m.pos = '副詞';
+          m.basic = '例え';
+        }
+        if (m.surf === 'ねえ' && m.pos === '助詞' && /(?:関係|意味|必要|仕方|しょうが)$/.test(left)) {
+          m.pos = '助動詞';
+          m.basic = 'ねえ';
+        }
       }
 
       const idMatch = idiomAt(m.start);
       const gl = m.glossary ? glossaryMap.get(m.glossary) : glossaryMap.get(m.surf);
       const isLoreEntity = gl && (gl.category === 'Персонаж' || gl.category === 'Локация');
-      const review = !m.forcedRuby && !isLoreEntity && reviewedReading(m.surf,text.slice(0,m.start),text.slice(m.end));
-      const exact = review && bySurface.get(m.surf)?.find(e=>e.k.includes(m.surf) && katakanaToHiragana(e.r) === review[0]);
-      const entry = isLoreEntity ? null : exact || pickDict(m.surf, m.basic, review?.[0] || m.reading, m.pos, m.posDetail1);
+      const review = !m.forcedRuby && !isLoreEntity && reviewedReading(m.surf, left, right);
+      const exact = review && bySurface.get(m.surf)?.find(e => e.k.includes(m.surf) && katakanaToHiragana(e.r) === review[0]);
+      let entry = null;
+      if (!isLoreEntity) {
+        if (exact) entry = exact;
+        else if (m.surf === 'あれ' && m.pos === '助動詞' && left.endsWith('で')) {
+          entry = byIdOrSurface('2859257', 'あれ');
+        } else if (m.surf === 'キリ' && /^[がも]?(?:無|な)い/.test(right)) {
+          entry = byIdOrSurface('2679380', 'キリ');
+        } else if (m.surf === 'じゃ' && /^(?:ない|なかっ|ねえ|ねぇ)/.test(right)) {
+          entry = byIdOrSurface('2851029', 'じゃ');
+        } else if (!hasKanji(m.surf) && m.pos === '動詞' && m.basic === 'おる') {
+          entry = byIdOrSurface('1577985', 'おる');
+        }
+        if (!entry) entry = pickDict(m.surf, m.basic, review?.[0] || m.reading, m.pos, m.posDetail1, left, right);
+      }
 
       const tok = { s: m.surf };
       if (review) tok.reviewSense = review[1];
@@ -1195,10 +1476,22 @@ async function main() {
         tok.r = finalRead;
       }
       // Some potential verbs are already in dictionary form according to
-      // Kuromoji, although the linked dictionary entry is the plain verb.
-      if (!m.forcedRuby && entry?.k?.length && m.basic === m.surf && /[えけげせてねべめれ]る$/.test(m.surf)) {
-        const potential = deconjugate(m.surf).find(d => entry.k.includes(d.base));
-        if (potential && entry.pos?.startsWith('v')) m.basic = potential.base;
+      // Kuromoji, although the linked dictionary entry is the plain verb
+      // (or transitive -す verb like 動かせる -> 動かす).
+      if (!m.forcedRuby && m.basic === m.surf && /[えけげせてねべめれ]る$/.test(m.surf)) {
+        if (m.surf.endsWith('せる')) {
+          const transBase = `${m.surf.slice(0, -2)}す`;
+          const transEntry = (bySurface.get(transBase) || []).find((e) => e.pos?.startsWith('v') && (e.k || []).includes(transBase));
+          if (transEntry) {
+            entry = transEntry;
+            m.basic = transBase;
+            m.extraReason = 'потенциал';
+          }
+        }
+        if (m.basic === m.surf && entry?.k?.length) {
+          const potential = deconjugate(m.surf).find(d => entry.k.includes(d.base));
+          if (potential && entry.pos?.startsWith('v')) m.basic = potential.base;
+        }
       }
       if (m.forcedRuby) tok.author = true;
       if (tok.r && !m.forcedRuby && !fixedReadings.has(m.surf) && entry && m.basic === m.surf &&
@@ -1208,6 +1501,7 @@ async function main() {
         tok.b = m.basic;
         const match = deconjugate(m.surf).find(d => d.base === m.basic);
         if (match) tok.rs = match.reasons;
+        else if (m.extraReason) tok.rs = [m.extraReason];
       } else if (entry && entry.k?.length && !entry.k.includes(m.surf) && m.surf !== entry.r) {
         const deconvs = deconjugate(m.surf);
         if (deconvs.length && (entry.k.includes(deconvs[0].base) || entry.r === deconvs[0].base)) {

@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v21.3';
+const draftKey = 'mt-reader-quiz-v21.4';
 
 async function logStudyEvents(newEvents) {
   if (!Array.isArray(newEvents) || !newEvents.length) return;

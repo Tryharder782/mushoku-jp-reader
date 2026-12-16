@@ -85,6 +85,9 @@ function detectContextTagFromTokens(tok, entry, immNext, nextTok, nextTok2) {
   if (imm === 'に' && (nextTok2?.s?.startsWith('す') || nextTok2?.s?.startsWith('し'))) {
     return { tag: 'nisuru', label: `в обороте «${s}にする»` };
   }
+  if (imm === 'に' && /^な[るっりら]/.test(nextTok2?.s || '')) {
+    return { tag: 'ninaru', label: `в обороте «${s}になる»` };
+  }
   if (imm === 'に') return { tag: 'ni', label: `в конструкции «${s}に»` };
   if (imm === 'で') return { tag: 'de', label: `в конструкции «${s}で»` };
   if (imm === 'と') return { tag: 'to', label: `в сочетании «${s}と»` };
@@ -116,15 +119,22 @@ function matchesBraceTag(gloss, ctxTag) {
   if (!ctxTag) return false;
   const braces = [...String(gloss || '').matchAll(/\{([^}]+)\}/g)].map((m) => m[1]);
   if (!braces.length) return false;
+  const bodyAfterBraces = String(gloss || '')
+    .replace(/^(?:\d+[.)]\s*)?(?:\{[^}]+\}\s*)+/, '')
+    .trim();
   for (const br of braces) {
-    if (ctxTag === 'no' && /～の/.test(br)) return true;
-    if (ctxTag === 'nisuru' && /～にする/.test(br)) return true;
-    if (ctxTag === 'ni' && /～\[?に\]?/.test(br) && !/にする/.test(br)) return true;
-    if (ctxTag === 'de' && /～\[?で\]?/.test(br)) return true;
-    if (ctxTag === 'to' && /～\[?と\]?/.test(br)) return true;
-    if (ctxTag === 'na' && /～\[?(?:な|だ)/.test(br)) return true;
-    if (ctxTag === 'teki' && /～的/.test(br)) return true;
-    if (ctxTag === 'suru' && /～する/.test(br)) return true;
+    const cleanBr = br.replace(/^[～~]/, '～').trim();
+    if (ctxTag === 'no' && /^～\[?の\]?$/.test(cleanBr) && !/^[\u3040-\u30FF\u4E00-\u9FFF]/.test(bodyAfterBraces)) {
+      return true;
+    }
+    if (ctxTag === 'nisuru' && /^～(?:\[を\])?にする$/.test(cleanBr)) return true;
+    if (ctxTag === 'ninaru' && /^～になる$/.test(cleanBr)) return true;
+    if (ctxTag === 'ni' && /^～\[?に\]?$/.test(cleanBr)) return true;
+    if (ctxTag === 'de' && /^～\[?で\]?$/.test(cleanBr)) return true;
+    if (ctxTag === 'to' && /^～\[?と\]?$/.test(cleanBr)) return true;
+    if (ctxTag === 'na' && /^～\[?(?:な|だ)\]?$/.test(cleanBr)) return true;
+    if (ctxTag === 'teki' && /^～的$/.test(cleanBr)) return true;
+    if (ctxTag === 'suru' && /^～(?:\[を\])?する$/.test(cleanBr)) return true;
   }
   return false;
 }
@@ -174,10 +184,25 @@ export function reviewedReading(word, left, right) {
       if (left.endsWith('あの') && right.startsWith('たち')) return ['かた','человек (уважительно)'];
       break;
     case '他': if (/^に(も|は|やり方|方法|何|そんな|俺)/.test(right)) return ['ほか','ещё, кроме того']; break;
+    case '印':
+      if (/の$/.test(left) && /^(?:が|も|を)?(?:打た|うっ|押[しさす]|捺)/.test(right)) return ['いん','печать, королевская печать'];
+      break;
+    case '下':
+      if (/の$/.test(left) && /^で(?:も、?)?(?:働|仕え|学|育|暮|生活|修業|修行)/.test(right)) return ['もと','под началом, под руководством'];
+      break;
+    case '仇':
+      if (/^を(?:打|討|う)/.test(right)) return ['かたき','кровный враг; месть за убитого'];
+      break;
+    case '七':
+      if (/第$/.test(left)) return ['しち','семь (порядковый номер)'];
+      break;
     case '後':
       if (left.endsWith('を') && /^にし/.test(right)) return ['あと','позади, за спиной'];
       if (/^から/.test(right) || /^にしよう/.test(right) || /^が怖/.test(right)) return ['あと','потом, позже'];
       if (/^[０-９]/.test(right)) return ['あと','ещё, осталось'];
+      if (/(?:[、。]|^)$/.test(left) && /^の(?:事|こと)/.test(right)) return ['あと','последующие дела, дальнейшее'];
+      if (/[はがを、]$/.test(left) && /^のため/.test(right)) return ['のち','будущее (ради будущего, впрок)'];
+      if (/(?:行った|来た|帰った|出た|終わった|終えた|食べた|見た|聞いた)$/.test(left) && /^[、に]/.test(right)) return ['あと','после (того как)'];
       break;
     case '２日': return ['ふつか','два дня'];
     case '３日': return ['みっか','три дня'];

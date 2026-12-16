@@ -17,6 +17,7 @@ for (const e of dict.entries) {
   }
 }
 const candidates=new Map();
+const verbHomographs=new Map();
 let checked=0, reviewed=0, ambiguous=0;
 for (const m of dict.manifest.chapters) {
   const chapter=JSON.parse(fs.readFileSync('dist/data/chapters/'+m.id+'.json'));
@@ -24,6 +25,13 @@ for (const m of dict.manifest.chapters) {
     for (const [i,t] of para.t.entries()) {
       if (!hasKanji(t.s)) continue;
       checked++;
+      if ((t.b==='行う' && /^行っ/.test(t.s)) || (t.b==='通う' && /^通っ/.test(t.s))) {
+        const key=`${t.s}[${t.r}]<-${t.b}`;
+        const v=verbHomographs.get(key) || {key,n:0,examples:[]};
+        v.n++;
+        if (v.examples.length<3) v.examples.push(m.id+' ¶'+(p+1)+' '+para.t.slice(Math.max(0,i-3),i+5).map(x=>x.s).join(''));
+        verbHomographs.set(key,v);
+      }
       if (t.reviewSense) {
         reviewed++;
         const e=dict.getEntry(t.d);
@@ -46,7 +54,12 @@ for (const m of dict.manifest.chapters) {
   }
 }
 assert(reviewed>0 && reviewed===dict.novelHistory.reviewed.length);
-console.log({checked,reviewed,ambiguous,remainingPairs:candidates.size});
-if (process.argv.includes('--list')) for (const c of [...candidates.values()].sort((a,b)=>b.n-a.n)) {
-  console.log([c.key,c.n,c.other.join(', '),...c.examples].join('\t'));
+console.log({checked,reviewed,ambiguous,remainingPairs:candidates.size,verbHomographSuspicious:[...verbHomographs.values()].reduce((s,x)=>s+x.n,0)});
+if (process.argv.includes('--list')) {
+  for (const c of [...candidates.values()].sort((a,b)=>b.n-a.n)) {
+    console.log([c.key,c.n,c.other.join(', '),...c.examples].join('\t'));
+  }
+  for (const v of [...verbHomographs.values()].sort((a,b)=>b.n-a.n)) {
+    console.log(['VERB_HOMOGRAPH',v.key,v.n,...v.examples].join('\t'));
+  }
 }

@@ -884,7 +884,13 @@ async function main() {
   const glassesAgain = assess(result.updated,{...whole,isCorrect:true},6);
   assert.equal(glassesAgain.status,'learning');
   assert.equal(Object.values(glassesAgain.wordSkills)[0].hits,2);
-  assert.equal(studyEvidence('選手','せんしゅ',store)?.gloss,'');
+  assert.equal(studyEvidence('選手','せんしゅ',store)?.gloss,'лучший игрок');
+  {
+    const mockEntry = {id:'mock-1',k:['仮語'],r:'かご',ru:['(спорт.)'],reg:'daily',c:1,spokenCandidate:1,j:3};
+    const mockDict = {entries:[mockEntry],kanjiMap:store.kanjiMap,bySurface:new Map([['仮語',[mockEntry]]]),
+      getEntry:id=>id==='mock-1'?mockEntry:null,novelHistory:{studyPairs:[['仮語','かご','mock-1',0,0,'','']]}};
+    assert.equal(studyEvidence('仮語','かご',mockDict)?.gloss,'');
+  }
   assert(!studyEvidence('共和国','・・・',store));
   assert.equal(studyEvidence('首相','しゅしょう',store)?.gloss,'премьер-министр');
   const localCard = {surface:'前',reading:'まえ',sentence:'子供の前で'};
@@ -1128,9 +1134,46 @@ async function main() {
     assert.equal(words.get(saved.id).reading,'そば');
     assert.equal(words.get(saved.id).skills.reading.reps,3);
     assert.equal(states.get('傍').openReviews[0].reading,'そば');
-    for (const [word,r] of [['隙','すき'],['夜中','よなか'],['物心','ものごころ'],['右腕','みぎうで'],['３日','みっか'],['間','あいだ'],['間','ま'],['側','がわ'],['側','そば']])
+    for (const [word,r] of [['隙','すき'],['夜中','よなか'],['物心','ものごころ'],['右腕','みぎうで'],['３日','みっか'],['間','あいだ'],['間','ま'],['側','がわ'],['側','そば'],['印','いん'],['下','もと'],['仇','かたき']])
       assert(studyEvidence(word,r,store)?.row,word+' '+r);
     console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
+  }
+  // v21.4 — full manual audit of mt-218 (readings, Warodai ru[0], Kuromoji splits, homographs).
+  {
+    const toksAt = (pNum) => ch218.paragraphs[pNum - 1].t;
+    assert.equal(toksAt(469).find(t => t.s === '行って')?.r, 'いって', 'P469 行って must read いって');
+    assert.equal(toksAt(44).find(t => t.s === '通っている')?.r, 'とおっている', 'P44 通っている must read とおっている');
+    for (const pNum of [19, 37, 116]) assert.equal(toksAt(pNum).find(t => t.s === '印')?.r, 'いん', `P${pNum} 印 must read いん`);
+    for (const pNum of [126, 127]) assert.equal(toksAt(pNum).find(t => t.s === '下')?.r, 'もと', `P${pNum} 下 must read もと`);
+    assert.equal(toksAt(319).find(t => t.s === '後')?.r, 'あと', 'P319 後 must read あと');
+    assert.equal(toksAt(344).find(t => t.s === '後')?.r, 'のち', 'P344 後 must read のち');
+    assert.equal(toksAt(369).find(t => t.s === '後')?.r, 'あと', 'P369 後 must read あと');
+    assert.equal(toksAt(147).find(t => t.s === '二つ名')?.r, 'ふたつな', 'P147 二つ名 must stay merged');
+    assert.equal(toksAt(422).find(t => t.s === '剣聖')?.r, 'けんせい', 'P422 剣聖 must stay merged');
+    assert.equal(toksAt(182).find(t => t.s === '攻め入ら')?.r, 'せめいら', 'P182 攻め入ら must merge stem reading');
+    assert(dictById.get(toksAt(22).find(t => t.s === 'バック')?.d)?.ru?.[0]?.length > 0, 'P22 バック must have RU gloss');
+    assert.equal(toksAt(225).find(t => t.s === 'おりません')?.d, '1577985', 'P225 おりません must link to 1577985 (居る/おる)');
+    assert.equal(toksAt(441).find(t => t.s === 'ならない')?.d, 'ov-116', 'P441 ならない must link to ov-116 (なる)');
+    for (const pNum of [278, 280, 354]) assert.equal(toksAt(pNum).find(t => t.s === 'いつも通り')?.r, 'いつもどおり', `P${pNum} いつも通り`);
+    assert(!toksAt(7).some(t => t.s === 'そうで'), 'P7 must not merge そうで into 総出');
+    assert(!toksAt(301).some(t => t.s === 'そうだ'), 'P301 must not merge そうだ into 操舵');
+    const p245Naku = toksAt(245).find(t => t.s === 'なく');
+    assert(!dictById.get(p245Naku?.d)?.k?.includes('鳴く'), 'P245 なく must not resolve to 鳴く');
+    assert(toksAt(269).some(t => t.s === 'てことは') && !toksAt(269).some(t => t.s === 'てこ'), 'P269 てことは must merge');
+    assert(toksAt(327).some(t => t.s === 'てことは') && !toksAt(327).some(t => t.s === 'てこ'), 'P327 てことは must merge');
+    assert(toksAt(360).some(t => t.s === 'パックリ') && !toksAt(360).some(t => t.s === 'クリ'), 'P360 パックリ must merge');
+    assert(!dictById.get(toksAt(383).find(t => t.s === 'キリ')?.d)?.k?.includes('桐'), 'P383 キリ must not resolve to 桐');
+    assert(!dictById.get(toksAt(364).find(t => t.s === 'もともと')?.d)?.k?.includes('最も'), 'P364 もともと must not resolve to 最も');
+    assert.notEqual(dictById.get(toksAt(17).find(t => t.s === '現在')?.d)?.ru?.[0], '1', 'P17 現在 must not have bare "1"');
+    assert(!/^\(см\.\)/.test(dictById.get(toksAt(68).find(t => t.s === '行く')?.d)?.ru?.[0] || ''), 'P68 行く must not lead with (см.)');
+    assert(dictById.get(toksAt(15).find(t => t.s === '余')?.d)?.ru?.[0]?.startsWith('я '), 'P15 余 must lead with монархическое я');
+    const ch234 = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters/mt-234.json'), 'utf8'));
+    const ch235 = JSON.parse(fs.readFileSync(path.join(DIST, 'data/chapters/mt-235.json'), 'utf8'));
+    const itte234 = ch234.paragraphs[196].t.find(t => t.s === '行っ');
+    const itte235 = ch235.paragraphs[93].t.find(t => t.s === '行っ');
+    assert(itte234?.r === 'いっ' && itte234?.b === '行く', 'mt-234 P197 行ったり来たり must be 行く[いっ]');
+    assert(itte235?.r === 'いっ' && itte235?.b === '行く', 'mt-235 P94 行ったり来たり must be 行く[いっ]');
+    console.log('✓ v21.4 mt-218 manual audit fixes verified.');
   }
   // v21.2 — intentional reader taps, no synthetic failure and no accidental reset.
   {
@@ -1256,7 +1299,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.3') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.3 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.4') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.4 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
