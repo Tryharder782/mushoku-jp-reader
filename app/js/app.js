@@ -23,7 +23,7 @@ import {
   exportFullBackup,
   importFullBackup
 } from './db.js';
-import { checkpointSession, checkpointObservations, scheduleCheckpoint, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint } from './practice.js';
+import { checkpointSession, checkpointObservations, scheduleCheckpoint, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint, selectFuriganaProbes, pickNextSceneProbeParagraph, summarizeSceneProbes } from './practice.js';
 import { DictionaryStore } from './dict.js';
 import { importBookFile } from './importer.js';
 import {
@@ -69,6 +69,7 @@ let currentPartIdx = 0;
 let quickMarkMode = false;
 let quickMarkList = null;
 let activeQuiz = null;
+let activeSceneProbe = null;
 let selectedTokenEl = null;
 let inspectorStack = [];
 let studyTab = 'search';
@@ -77,7 +78,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v19';
+const draftKey = 'mt-reader-quiz-v20';
 function getDraft(mode) {
   try {
     const q = JSON.parse(localStorage.getItem(draftKey + mode));
@@ -171,6 +172,9 @@ function applyThemeAndTypography() {
   if ($('#set-skip-jlpt')) $('#set-skip-jlpt').value = String(settings.testSkipJlpt ?? 0);
   if ($('#set-auto-known')) $('#set-auto-known').checked = settings.autoKnownOnQuizPass !== false;
   if ($('#set-compound-typing')) $('#set-compound-typing').checked = settings.enableCompoundTyping !== false;
+  if ($('#set-checkpoint-mode')) $('#set-checkpoint-mode').value = settings.checkpointMode || 'short';
+  if ($('#set-include-external')) $('#set-include-external').checked = Boolean(settings.includeExternalInCheckpoint);
+  if ($('#set-try-before-furigana')) $('#set-try-before-furigana').checked = settings.tryBeforeFurigana !== false;
 }
 
 const GRAMMAR_SKIP_POS = new Set(['prt', 'aux-v', 'aux', 'conj', 'num', 'ctr', 'pn', 'suf', 'pref', 'int']);
@@ -500,14 +504,19 @@ function renderPartCheckpoint() {
   }
 
   const part = currentChapterParts[currentPartIdx];
+  const cpMode = settings.checkpointMode === 'full' ? 'full' : 'short';
+  const includeExternal = Boolean(settings.includeExternalInCheckpoint);
   const deck = checkpointSession(buildPartQuizDeck({
-    chapter: currentChapter, part, dict, kanjiStates, settings:{...settings,checkpointOnly:true}, studyStep
-  }), settings, kanjiStates, studyStep);
+    chapter: currentChapter, part, dict, kanjiStates,
+    settings: { ...settings, checkpointOnly: true, includeExternalInCheckpoint: includeExternal, checkpointMode: cpMode },
+    studyStep
+  }), { ...settings, checkpointMode: cpMode }, kanjiStates, studyStep);
   checkpointDeck = deck;
   const totalParts = currentChapterParts.length;
   const isPassed = isPartPassed(currentChapter.id, currentPartIdx, part);
   const hasNextPart = currentPartIdx < totalParts - 1;
   const targetCount = deck.targetKanji.length;
+  const allNewCount = deck.allPartTargets?.length ?? targetCount;
   const reviewCount = deck.reviewKanji.length;
   const chipList = quickMarkMode && quickMarkList ? quickMarkList : deck.targetKanji;
 
@@ -515,9 +524,11 @@ function renderPartCheckpoint() {
   const chIdx = allChapters.findIndex((c) => c.id === currentChapter.id);
   const nextChapterMeta = chIdx >= 0 && chIdx < allChapters.length - 1 ? allChapters[chIdx + 1] : null;
   const pending = deck.deferred.length;
-  const cpSubText = deck.questions.length
-    ? `Новых кандзи в тесте · ${targetCount}. Задания на чтение · ${deck.readingCount}, на значение · ${deck.meaningCount}, повторение · ${reviewCount}.${pending ? ' Без надёжного задания · '+pending : ''}`
-    : 'Новых заданий пока нет.';
+  const cpSubText = !deck.questions.length
+    ? 'Новых заданий пока нет.'
+    : cpMode === 'short'
+      ? `Короткий контроль · ${deck.questions.length} из ≤7 вопр. (чтение · ${deck.readingCount}, повтор · ${reviewCount}${deck.meaningCount ? `, смысл · ${deck.meaningCount}` : ''}). Новых в части · ${allNewCount}.`
+      : `Новых кандзи в тесте · ${targetCount}. Задания на чтение · ${deck.readingCount}, на значение · ${deck.meaningCount}, повторение · ${reviewCount}.${pending ? ' Без надёжного задания · '+pending : ''}`;
   const savedQuiz = getDraft('part');
 
   box.classList.remove('hidden');
@@ -526,6 +537,10 @@ function renderPartCheckpoint() {
       <div class="cp-head">
         <div class="cp-title">Часть ${currentPartIdx + 1} из ${totalParts}</div>
         ${isPassed ? `<span class="badge reg-daily">✓ Тест пройден</span>` : `<span class="badge jlpt-3">Контроль кандзи</span>`}
+      </div>
+      <div class="cp-mode-toggle" role="group" aria-label="Режим контроля">
+        <button type="button" class="cp-mode-btn ${cpMode === 'short' ? 'active' : ''}" data-cp-mode="short">Короткий (≤7)</button>
+        <button type="button" class="cp-mode-btn ${cpMode === 'full' ? 'active' : ''}" data-cp-mode="full">Полный</button>
       </div>
       <div class="cp-sub">${cpSubText}</div>
       ${chipList.length > 0 ? `
@@ -574,6 +589,18 @@ function renderPartCheckpoint() {
       </div>
     </div>
   `;
+
+  box.querySelectorAll('[data-cp-mode]').forEach((btn) => {
+    btn.onclick = () => {
+      const nextMode = btn.dataset.cpMode === 'full' ? 'full' : 'short';
+      if (settings.checkpointMode === nextMode) return;
+      settings.checkpointMode = nextMode;
+      try { localStorage.removeItem(draftKey + 'part'); } catch {}
+      saveSettings(settings);
+      applyThemeAndTypography();
+      renderPartCheckpoint();
+    };
+  });
 
   $('#btn-cp-quickmark')?.addEventListener('click', () => {
     if (!quickMarkMode) {
@@ -731,6 +758,7 @@ function renderChapter(chapter, options = {}) {
       pEl.appendChild(span);
     }
 
+    applyParagraphFuriganaProbes(pEl, para);
     frag.appendChild(pEl);
   }
 
@@ -795,6 +823,111 @@ function renderChapterFooterNav(chapter, { isPartsMode = false, partIdx = 0, tot
   }
 }
 
+function isProbeCandidateToken(tok, entry, wState, span) {
+  if ((settings.supportMode || 'study') !== 'study') return false;
+  if (settings.furiganaMode !== 'smart' || settings.tryBeforeFurigana === false) return false;
+  if (!span || !span.querySelector('rt')) return false;
+  if (span.classList.contains('tok-probe-revealed')) return false;
+  if (!hasKanji(tok.s) || !tok.r || tok.author || tok.uncertain || isRareReading(tok)) return false;
+  if (wState?.status === 'known' || wState?.status === 'ignore') return false;
+  if (entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)))) return false;
+  const baseK = entry?.k?.[0] || tok.b || tok.s;
+  const baseR = entry?.r || tok.r;
+  if (hasKanji(baseK) && baseR && alignWordReading(baseK, baseR, dict.kanjiMap).some((a) => a.tier === 3)) return false;
+  return true;
+}
+
+function probePriorityOf(tok, entry, wState) {
+  const kChars = extractKanjiChars(tok.s);
+  if (kChars.some((c) => kanjiStates.get(c)?.openReviews?.length > 0)) return 100;
+  if (settings.hints?.[hintKey(tok, entry)]) return 60;
+  if (wState?.status === 'learning') return 40;
+  if (kChars.some((c) => kanjiStates.get(c)?.status === 'learning')) return 30;
+  return kChars.length >= 2 ? 15 : 5;
+}
+
+function revealProbeSpan(tokEl, { markHint = false } = {}) {
+  if (!tokEl || !currentChapter) return;
+  const pIdx = Number(tokEl.dataset.pIdx);
+  const tIdx = Number(tokEl.dataset.tIdx);
+  const tok = currentChapter.paragraphs[pIdx]?.t?.[tIdx];
+  if (!tok) return;
+  if (markHint) noteLookup(tokEl);
+  const entry = tok.d ? dict.getEntry(tok.d) : null;
+  const wState = wordStates.get(tokEl.dataset.wKey);
+  renderTokenContent(tokEl, tok, entry, wState, null);
+  if (!tokEl.querySelector('rt') && tok.r) {
+    const segs = buildRubySegments(tok.s, tok.r, dict.kanjiMap);
+    const frag = document.createDocumentFragment();
+    for (const seg of segs) {
+      if (!seg.rt) { frag.appendChild(document.createTextNode(seg.text)); continue; }
+      const ruby = document.createElement('ruby');
+      ruby.appendChild(document.createTextNode(seg.text));
+      const rt = document.createElement('rt');
+      rt.textContent = seg.rt;
+      ruby.appendChild(rt);
+      frag.appendChild(ruby);
+    }
+    tokEl.textContent = '';
+    tokEl.appendChild(frag);
+  }
+  tokEl.classList.remove('tok-probe');
+  tokEl.classList.add('tok-probe-revealed');
+  const pEl = tokEl.closest('.reader-para');
+  if (pEl && !pEl.querySelector('.tok-probe')) {
+    pEl.querySelector('.para-ruby-btn')?.remove();
+  }
+}
+
+function applyParagraphFuriganaProbes(pEl, para) {
+  if (!pEl || !para) return;
+  pEl.querySelectorAll('.para-ruby-btn').forEach((b) => b.remove());
+  const probeEnabled = (settings.supportMode || 'study') === 'study'
+    && settings.furiganaMode === 'smart'
+    && settings.tryBeforeFurigana !== false;
+  if (!probeEnabled) {
+    pEl.querySelectorAll('.tok-probe').forEach((sp) => sp.classList.remove('tok-probe'));
+    return;
+  }
+  const spanByIdx = new Map();
+  for (const sp of pEl.querySelectorAll('.tok')) {
+    spanByIdx.set(Number(sp.dataset.tIdx), sp);
+  }
+  const tokens = para.t || [];
+  const chosen = selectFuriganaProbes(tokens, {
+    max: 3,
+    keyOf: (tok) => getWordKey(tok, tok.d ? dict.getEntry(tok.d) : null),
+    isEligible: (tok, idx) => {
+      const sp = spanByIdx.get(idx);
+      const entry = tok.d ? dict.getEntry(tok.d) : null;
+      const wState = sp ? wordStates.get(sp.dataset.wKey) : null;
+      return isProbeCandidateToken(tok, entry, wState, sp);
+    },
+    priorityOf: (tok, idx) => {
+      const sp = spanByIdx.get(idx);
+      const entry = tok.d ? dict.getEntry(tok.d) : null;
+      const wState = sp ? wordStates.get(sp.dataset.wKey) : null;
+      return probePriorityOf(tok, entry, wState);
+    }
+  });
+  for (const tIdx of chosen) {
+    const sp = spanByIdx.get(tIdx);
+    const tok = tokens[tIdx];
+    if (!sp || !tok) continue;
+    sp.textContent = tok.s;
+    sp.classList.add('tok-probe');
+  }
+  if (chosen.size > 0) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'para-ruby-btn';
+    btn.setAttribute('aria-label', 'Показать фуригану абзаца');
+    btn.title = 'Показать фуригану абзаца';
+    btn.textContent = 'あ';
+    pEl.appendChild(btn);
+  }
+}
+
 function refreshReaderFuriganaAndClasses() {
   if (!currentChapter) return;
   const spans = $$('#reader-content .tok');
@@ -808,11 +941,17 @@ function refreshReaderFuriganaAndClasses() {
     const wKey = span.dataset.wKey;
     const wState = wordStates.get(wKey);
 
+    span.classList.remove('tok-probe');
     span.classList.toggle('is-learning', wState?.status === 'learning');
     span.classList.toggle('is-known', wState?.status === 'known');
     span.classList.toggle('is-ignore', wState?.status === 'ignore');
 
     renderTokenContent(span, tok, entry, wState, lastReadingMap);
+  }
+  for (const pEl of $$('#reader-content .reader-para')) {
+    const pIdx = Number(pEl.dataset.pIdx);
+    const para = currentChapter.paragraphs[pIdx];
+    if (para) applyParagraphFuriganaProbes(pEl, para);
   }
 }
 
@@ -1761,6 +1900,7 @@ async function openChapterById(chapterId, partIdx = null) {
 
 function closeQuizModal() {
   activeQuiz = null;
+  activeSceneProbe = null;
   renderPartCheckpoint();
   if (studyTab === 'cards') renderStudyView();
   const modal = $('#quiz-modal');
@@ -1774,6 +1914,7 @@ function openPartQuiz() {
   if (!currentChapter || !currentChapterParts.length) return;
   quickMarkMode = false;
   quickMarkList = null;
+  activeSceneProbe = null;
   const part = currentChapterParts[currentPartIdx];
   if (resumeQuiz('part')) return;
   const deck = checkpointDeck;
@@ -1790,6 +1931,7 @@ function openPartQuiz() {
   }
   activeQuiz = {
     mode: 'part', adaptive:true, deferred: deck.deferred || [],
+    checkpointMode: deck.mode || settings.checkpointMode || 'short',
     title: `Закрепление · Часть ${currentPartIdx + 1}/${currentChapterParts.length}`,
     chapterId: currentChapter.id,
     partIdx: currentPartIdx,
@@ -1807,9 +1949,15 @@ function openPartQuiz() {
 }
 
 function openSrsQuiz() {
+  activeSceneProbe = null;
   if (resumeQuiz('srs')) return;
+  const isPartsMode = settings.readingMode !== 'full' && currentChapterParts.length > 1;
+  const maxReadPara = (currentChapter?.id && settings.lastChapterId === currentChapter.id && isPartsMode && currentChapterParts[currentPartIdx])
+    ? currentChapterParts[currentPartIdx].end
+    : undefined;
   const deck = shortSession(buildSrsReviewDeck({
-    dict, kanjiStates, limit: sessionSize(settings) || kanjiStates.size, studyStep, settings
+    dict, kanjiStates, limit: sessionSize(settings) || kanjiStates.size, studyStep,
+    settings: { ...settings, ...(maxReadPara !== undefined ? { maxReadPara } : {}) }
   }), settings, kanjiStates, studyStep);
   if (!deck.questions.length) {
     alert('Нет кандзи к повторению прямо сейчас!');
@@ -1840,6 +1988,7 @@ async function finishQuiz() {
   const summaryResults = [];
   let cleanCount = 0;
 
+  let failedNewCount = 0;
   for (const [ch, st] of Object.entries(activeQuiz.stats)) {
     if (st.skippedAs) {
       summaryResults.push({ ch, outcome: st.skippedAs, isReview: st.isReview, record: kanjiStates.get(ch) });
@@ -1848,9 +1997,12 @@ async function finishQuiz() {
     const observations = checkpointObservations(activeQuiz.queue.filter(q=>!q.disputed),ch);
     if (!observations.length) continue;
     const prev = kanjiStates.get(ch) || { ch, srsBox: 0, reps: 0, lapses: 0 };
+    const hasHardMiss = observations.some((o) => !o.assisted && !o.correct && !o.partial && !o.uncertain);
+    if (hasHardMiss) failedNewCount++;
+    const retryDelayHours = !hasHardMiss || failedNewCount <= 2 ? 6 : (failedNewCount === 3 ? 24 : 48);
     const {updated,cleanPass,neutral} = scheduleCheckpoint(prev,observations,{
       studyStep:quizStep,chapterId:activeQuiz.chapterId || prev.firstChapterId || '',
-      partStart:activeQuiz.partSpan?.start,now
+      partStart:activeQuiz.partSpan?.start,now,retryDelayHours
     });
     if (cleanPass) cleanCount++;
     const savedRec = await setKanjiState(ch, updated.status, updated);
@@ -1863,11 +2015,13 @@ async function finishQuiz() {
     });
   }
 
-  for (const ch of activeQuiz.deferred || []) {
-    if (kanjiStates.has(ch)) continue;
-    const rec = await setKanjiState(ch, 'learning', { pending: true, firstChapterId: activeQuiz.chapterId,
-      firstPartStart: activeQuiz.partSpan.start, nextReviewStep: quizStep + 1, nextReviewAt: now });
-    kanjiStates.set(ch, rec);
+  if (activeQuiz.checkpointMode !== 'short') {
+    for (const ch of activeQuiz.deferred || []) {
+      if (kanjiStates.has(ch)) continue;
+      const rec = await setKanjiState(ch, 'learning', { pending: true, firstChapterId: activeQuiz.chapterId,
+        firstPartStart: activeQuiz.partSpan.start, nextReviewStep: quizStep + 1, nextReviewAt: now });
+      kanjiStates.set(ch, rec);
+    }
   }
   for (const q of activeQuiz.queue) {
     if (q.isRetry || !q.answered) continue;
@@ -1955,6 +2109,10 @@ function bindRecall(root, {reveal, submit}) {
 function renderQuizModal() {
   const modal = $('#quiz-modal');
   if (!modal) return;
+  if (activeSceneProbe && !activeQuiz) {
+    renderSceneProbeModal();
+    return;
+  }
   if (!activeQuiz) {
     modal.classList.add('hidden');
     modal.innerHTML = '';
@@ -2065,11 +2223,20 @@ function renderQuizModal() {
 
   const q = activeQuiz.queue[activeQuiz.idx];
   const totalQ = activeQuiz.queue.length;
+  const mainTotal = activeQuiz.queue.filter((x) => !x.isRetry).length;
+  const retryTotal = activeQuiz.queue.filter((x) => x.isRetry).length;
+  const mainPos = activeQuiz.queue.slice(0, activeQuiz.idx + 1).filter((x) => !x.isRetry).length;
+  const retryPos = activeQuiz.queue.slice(0, activeQuiz.idx + 1).filter((x) => x.isRetry).length;
+  const counterText = q.isRetry
+    ? `Закрепление ${retryPos} из ${retryTotal} (основных: ${mainTotal})`
+    : `Основной ${mainPos} из ${mainTotal}${retryTotal ? ` · закрепление: +${retryTotal}` : ''}`;
   const pct = Math.round(((activeQuiz.idx + (q.answered ? 1 : 0)) / Math.max(1, totalQ)) * 100);
   const compound = q.source === 'compound';
   const meaning = q.type.endsWith('meaning');
   const word = q.word || q.transferWord || q.ch;
   const revealed = q.answered || q.revealed;
+  const kanaStep = !meaning && q.answered && !q.isCorrect && !q.alternate && !q.disputed && !q.isRetry && Boolean(q.wordReading) && Boolean(q.wordMeaning);
+  const showTranslation = !kanaStep || Boolean(q.kanaCheck);
   const prompt = compound || meaning || q.wholeOnly ? esc(word) : renderHighlightedTransferWord(word, q.ch);
   const evidence = q.answered ? readingResults(q) : [];
   const feedback = compound ? (q.kanjiBreakdown || []).map(k => {
@@ -2086,7 +2253,7 @@ function renderQuizModal() {
   modal.innerHTML = `<div class="quiz-shell">
     <div class="quiz-top"><div class="quiz-top-meta">
     <div class="quiz-title">${esc(activeQuiz.title)}</div>
-    <div class="muted-sm">${activeQuiz.idx+1} из ${totalQ} · ${q.isRetry ? 'Закрепление' : esc(q.formBadge)}</div></div>
+    <div class="muted-sm">${counterText} · ${q.isRetry ? 'Закрепление' : esc(q.formBadge)}</div></div>
     <button id="btn-quiz-close" class="sheet-close-btn" aria-label="Закрыть">✕</button></div>
     <div class="progress-track"><div class="progress-fill" style="width:${pct}%"></div></div>
     <div class="quiz-body">
@@ -2097,7 +2264,17 @@ function renderQuizModal() {
     <div class="quiz-fb-head">${label}</div>
     ${q.typedAnswer ? `<div>Твой ответ · ${esc(q.typedAnswer)}</div>` : ''}
     <h3>${esc(q.correct)}</h3>
-    ${q.wordReading ? `<div>${esc(word)}【${esc(q.wordReading)}】 ${esc(q.wordMeaning || '')}</div>` : ''}
+    ${q.wordReading ? `<div>${esc(word)}【${esc(q.wordReading)}】${showTranslation ? ` ${esc(q.wordMeaning || '')}` : ''}</div>` : ''}
+    ${kanaStep && !q.kanaCheck ? `
+      <div class="kana-check-box">
+        <div class="kana-check-hint">Сначала проверь по чтению каной — узнал слово до перевода?</div>
+        <div class="kana-check-actions">
+          <button type="button" class="outline-btn" id="btn-kana-yes">Узнал по кане</button>
+          <button type="button" class="outline-btn" id="btn-kana-no">Показать перевод</button>
+        </div>
+      </div>
+    ` : ''}
+    ${q.kanaCheck === 'recognized' ? '<div class="kana-recognized-note">Узнал по кане · смысл знаешь, чтение кандзи повторим позже</div>' : ''}
     ${feedback}
     ${!q.isRetry && !q.disputed ? '<button type="button" class="outline-btn" id="dispute-question">Спорно · не учитывать</button>' : ''}
     ${q.isRetry ? '<p>Повторная попытка не меняет первую оценку.</p>' : ''}
@@ -2110,6 +2287,24 @@ function renderQuizModal() {
     ${q.answered ? `<div class="quiz-footer"><button class="primary-btn" id="btn-quiz-next">${activeQuiz.idx+1 >= totalQ ? 'Итоги' : 'Далее →'}</button></div>` : ''}
     </div>`;
   $('#btn-quiz-close').onclick = closeQuizModal;
+  $('#btn-kana-yes')?.addEventListener('click', () => {
+    q.kanaCheck = 'recognized';
+    record(settings, 'kanaRecognized', true);
+    for (let i = activeQuiz.queue.length - 1; i > activeQuiz.idx; i--) {
+      const fq = activeQuiz.queue[i];
+      if (!fq.answered && fq.type?.endsWith('meaning') && (fq.word || fq.transferWord) === word) {
+        activeQuiz.queue.splice(i, 1);
+      }
+    }
+    saveSettings(settings);
+    renderQuizModal();
+  });
+  $('#btn-kana-no')?.addEventListener('click', () => {
+    q.kanaCheck = 'not_recognized';
+    record(settings, 'kanaRecognized', false);
+    saveSettings(settings);
+    renderQuizModal();
+  });
   const dispute = $('#dispute-question');
   if (dispute) dispute.onclick = () => {
     q.disputed = q.assisted = q.answered = true;
@@ -2117,7 +2312,7 @@ function renderQuizModal() {
     activeQuiz.queue = activeQuiz.queue.filter(x=>!x.isRetry || x.id!==q.id);
     renderQuizModal();
   };
-  if (q.answered) $('#btn-quiz-next').focus({preventScroll:true});
+  if (q.answered && (!kanaStep || q.kanaCheck)) $('#btn-quiz-next').focus({preventScroll:true});
   const reveal = () => {
     if (!q.revealed) {
       q.assisted = !q.isRetry && ((meaning && blockedUntil(settings,'meaning:'+word) > Date.now()) || blockedUntil(settings, word) > Date.now() ||
@@ -2649,10 +2844,208 @@ async function showPlan() {
   } catch { panel.textContent = 'Не удалось открыть главу. Проверь подключение или загрузи книгу для офлайна.'; }
 }
 
+function getSceneProbeInlineGloss(tok, para, tIdx) {
+  let entry = tok.d ? dict.getEntry(tok.d) : null;
+  const gl = tok.g ? dict.getGlossary(tok.g) : null;
+  if (!entry && !gl) {
+    entry = dict.lookupSurface(tok.s, tok.r) || dict.lookupSurface(tok.b || tok.s, '') || null;
+  }
+  const ctx = entry ? analyzeWordContext({ tok, entry, para, tIdx }) : null;
+  const mean = gl?.meaning_ru
+    || ctx?.contextGlosses?.[0]
+    || (entry?.ru?.[0] ? formatRuGloss(entry.ru[0]) : '')
+    || buildKanjiMeaningHint(tok.s)
+    || 'Нет краткой справки';
+  return {
+    surface: tok.s,
+    reading: tok.r || entry?.r || '',
+    meaning: String(mean).split(/[;；]/)[0].trim().slice(0, 140)
+  };
+}
+
+function renderRubyTokenHtml(tok) {
+  if (!tok.r || !hasKanji(tok.s)) return esc(tok.s);
+  const segs = buildRubySegments(tok.s, tok.r, dict.kanjiMap);
+  return segs.map((seg) => seg.rt ? `<ruby>${esc(seg.text)}<rt>${esc(seg.rt)}</rt></ruby>` : esc(seg.text)).join('');
+}
+
+function openSceneProbe() {
+  if (!currentChapter) return;
+  const part = currentChapterParts[currentPartIdx];
+  const anchor = Math.max(part?.start ?? 0, (scrollMap[currentChapter.id]?.paraIdx ?? 0) + 1);
+  const picked = pickNextSceneProbeParagraph(currentChapter, anchor, new Set());
+  if (!picked) {
+    alert('В этой главе нет подходящего абзаца с кандзи для пробы.');
+    return;
+  }
+  activeQuiz = null;
+  activeSceneProbe = {
+    chapterId: currentChapter.id,
+    chapterTitle: currentChapter.title,
+    pIdx: picked.pIdx,
+    para: picked.para,
+    phase: 'read',
+    marks: new Set(),
+    selectedTok: null,
+    score: null,
+    causes: new Set(),
+    usedParaIndices: new Set([picked.pIdx])
+  };
+  renderSceneProbeModal();
+}
+
+function renderSceneProbeModal() {
+  const modal = $('#quiz-modal');
+  if (!modal || !activeSceneProbe) return;
+  modal.classList.remove('hidden');
+  modal.onkeydown = null;
+
+  const probe = activeSceneProbe;
+  const isReview = probe.phase === 'review';
+  const toks = probe.para?.t || [];
+  const paraHtml = toks.map((tok, idx) => {
+    if (tok.p) return esc(tok.s);
+    const markedCls = probe.marks.has(idx) ? ' marked' : '';
+    const inner = isReview ? renderRubyTokenHtml(tok) : esc(tok.s);
+    return `<span class="scene-probe-tok${markedCls}" data-probe-tok="${idx}" role="button" tabindex="0">${inner}</span>`;
+  }).join('');
+
+  const causeOptions = ['Чтение кандзи', 'Незнакомое слово', 'Грамматика / связи', 'Всё ясно'];
+  const scoreOptions = [
+    { val: 0, label: '0 · Не понял' },
+    { val: 1, label: '1 · Основное' },
+    { val: 2, label: '2 · С деталью' }
+  ];
+
+  modal.innerHTML = `
+    <div class="quiz-shell">
+      <div class="quiz-top">
+        <div class="quiz-top-meta">
+          <div class="quiz-title">Проба нового абзаца · ¶${probe.pIdx + 1}</div>
+          <div class="muted-sm">${isReview ? 'Разбор с фуриганой · нажми на слово для подсказки' : 'Чистый текст без фуриганы · отметь трудные слова'}</div>
+        </div>
+        <button type="button" class="sheet-close-btn" id="btn-quiz-close" aria-label="Закрыть">✕</button>
+      </div>
+      <div class="quiz-body">
+        <div class="scene-probe-text" lang="ja">${paraHtml}</div>
+        ${isReview && probe.selectedTok ? `
+          <div class="scene-probe-gloss">
+            <strong>${esc(probe.selectedTok.surface)}</strong>${probe.selectedTok.reading ? ` 【${esc(probe.selectedTok.reading)}】` : ''} — ${esc(probe.selectedTok.meaning)}
+          </div>
+        ` : (isReview ? `<p class="muted-sm" style="margin-top:10px;">Нажми на любое слово в абзаце, чтобы быстро посмотреть чтение и перевод.</p>` : `<p class="muted-sm" style="margin-top:10px;">Прочитай в голове без подсказок. Если встретилось трудное слово — тапни по нему, затем открой разбор.${probe.marks.size ? ` Отмечено слов: ${probe.marks.size}.` : ''}</p>`)}
+        ${isReview ? `
+          <div class="kanji-section-title" style="margin-top:14px;">Как понял абзац с первой попытки?</div>
+          <div class="probe-score-row">
+            ${scoreOptions.map((o) => `<button type="button" class="probe-chip-btn ${probe.score === o.val ? 'active' : ''}" data-probe-score="${o.val}">${o.label}</button>`).join('')}
+          </div>
+          <div class="kanji-section-title" style="margin-top:12px;">Что помешало (по желанию)</div>
+          <div class="probe-cause-row">
+            ${causeOptions.map((c) => `<button type="button" class="probe-chip-btn ${probe.causes.has(c) ? 'active' : ''}" data-probe-cause="${esc(c)}">${esc(c)}</button>`).join('')}
+          </div>
+        ` : `
+          <div class="btn-row" style="margin-top:12px;">
+            <button type="button" class="outline-btn" id="btn-probe-another">Другой абзац →</button>
+          </div>
+        `}
+      </div>
+      <div class="quiz-footer">
+        ${isReview
+          ? `<button type="button" class="primary-btn" id="btn-save-scene-probe" ${probe.score === null ? 'disabled' : ''}>Сохранить пробу</button>`
+          : `<button type="button" class="primary-btn" id="btn-reveal-scene-probe">Раскрыть чтение и разбор</button>`}
+      </div>
+    </div>
+  `;
+
+  $('#btn-quiz-close').onclick = closeQuizModal;
+  modal.querySelectorAll('[data-probe-tok]').forEach((el) => {
+    el.onclick = () => {
+      const tIdx = Number(el.dataset.probeTok);
+      const tok = toks[tIdx];
+      if (!tok) return;
+      if (!isReview) {
+        if (probe.marks.has(tIdx)) probe.marks.delete(tIdx);
+        else probe.marks.add(tIdx);
+        renderSceneProbeModal();
+      } else {
+        probe.selectedTok = getSceneProbeInlineGloss(tok, probe.para, tIdx);
+        renderSceneProbeModal();
+      }
+    };
+  });
+  $('#btn-probe-another')?.addEventListener('click', () => {
+    if (!currentChapter) return;
+    const next = pickNextSceneProbeParagraph(currentChapter, probe.pIdx + 1, probe.usedParaIndices);
+    if (!next) return;
+    probe.pIdx = next.pIdx;
+    probe.para = next.para;
+    probe.marks = new Set();
+    probe.selectedTok = null;
+    probe.usedParaIndices.add(next.pIdx);
+    renderSceneProbeModal();
+  });
+  $('#btn-reveal-scene-probe')?.addEventListener('click', () => {
+    probe.phase = 'review';
+    probe.selectedTok = null;
+    renderSceneProbeModal();
+  });
+  modal.querySelectorAll('[data-probe-score]').forEach((btn) => {
+    btn.onclick = () => {
+      probe.score = Number(btn.dataset.probeScore);
+      renderSceneProbeModal();
+    };
+  });
+  modal.querySelectorAll('[data-probe-cause]').forEach((btn) => {
+    btn.onclick = () => {
+      const c = btn.dataset.probeCause;
+      if (probe.causes.has(c)) probe.causes.delete(c);
+      else probe.causes.add(c);
+      renderSceneProbeModal();
+    };
+  });
+  $('#btn-save-scene-probe')?.addEventListener('click', async () => {
+    if (probe.score === null) return;
+    const now = new Date();
+    const day = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
+    for (const tIdx of probe.marks) {
+      const tok = toks[tIdx];
+      if (!tok || tok.p || !hasKanji(tok.s) || !tok.r) continue;
+      const entry = tok.d ? dict.getEntry(tok.d) : null;
+      const surface = tok.b || tok.s;
+      const hints = settings.hints ||= {};
+      const key = hintKey(tok, entry);
+      const prev = hints[key];
+      hints[key] = { surface, count: (prev?.count || 0) + 1, last: now.getTime() };
+    }
+    const list = settings.sceneProbes ||= [];
+    list.push({
+      day,
+      ts: now.getTime(),
+      chapterId: probe.chapterId,
+      pIdx: probe.pIdx,
+      score: probe.score,
+      causes: [...probe.causes],
+      markedCount: probe.marks.size
+    });
+    if (list.length > 100) list.splice(0, list.length - 100);
+    record(settings, 'sceneProbe', probe.score >= 2 ? true : (probe.score === 1 ? 'partial' : false), now);
+    await saveSettings(settings);
+    closeQuizModal();
+    syncSceneProbeButton();
+    if ($('#view-study')?.classList.contains('active') && studyTab === 'progress') renderStudyView();
+  });
+}
+
+function syncSceneProbeButton() {
+  const btn = $('#btn-scene-probe');
+  if (!btn) return;
+  const doneToday = summarizeSceneProbes(settings?.sceneProbes || []).todayDone > 0;
+  btn.textContent = doneToday ? 'Проба абзаца ✓' : 'Проба абзаца';
+}
+
 function renderProgress(root) {
   const history = settings.recallHistory || {};
   const labels = {reading:'Чтения слов', meaning:'Значения слов', kanjiReading:'Кандзи в тексте',
-    transfer:'Кандзи в других словах', kanjiMeaning:'Смысл слов с кандзи', gap:'Пропуски'};
+    transfer:'Кандзи в других словах', kanjiMeaning:'Смысл слов с кандзи', kanaRecognized:'Узнал по кане', gap:'Пропуски'};
   const now = new Date();
   const today = [now.getFullYear(),now.getMonth()+1,now.getDate()].join('-');
   const report = days => {
@@ -2667,6 +3060,7 @@ function renderProgress(root) {
     }).join('') + `<p class="muted-sm">Подсмотрено · ${sum.hints?.total || 0}　С подсказкой · ${sum.assisted?.total || 0}　Частично · ${Object.values(sum).reduce((n,r)=> n+r.partial,0)}</p>`;
   };
   const hints = Object.values(settings.hints || {}).sort((a,b)=>b.count-a.count).slice(0,8);
+  const probeSum = summarizeSceneProbes(settings.sceneProbes || [], now);
   const chapters = Object.entries(partProgressMap).flatMap(([id,c]) => Object.entries(c.completed || {})
     .map(([idx,x]) => ({id,idx, ...x}))).sort((a,b) => a.passedAt-b.passedAt);
   const old = chapters.find(x => Date.now()-x.passedAt >= 604800000 &&
@@ -2675,6 +3069,8 @@ function renderProgress(root) {
     <p class="muted-sm">Учтены завершённые тесты и оценки слов. Повторы и ответы с недавней подсказкой исключены.</p>
     <p>Знаков в просмотренных абзацах · ${settings.viewed?.day === today ? settings.viewed.chars : 0}</p>
     ${report([today])}<details><summary>Последние ${Object.keys(history).length} дней занятий</summary>${report(Object.keys(history))}</details></div>
+    <div class="card"><h3>Пробы новых абзацев</h3>
+    ${probeSum.count ? `<p>Проб · <strong>${probeSum.count}</strong> (сегодня · ${probeSum.todayDone}). Средняя оценка · <strong>${probeSum.avgScore}</strong> / 2.${probeSum.topCause ? ` Частая причина · ${esc(probeSum.topCause)}.` : ''}</p>` : '<p class="muted-sm">Проверь понимание чистого нового абзаца через кнопку «Проба абзаца» в читалке.</p>'}</div>
     ${currentChapter ? `<div class="card"><h3>Текущая глава</h3>${coverageText(chapterPlan(currentChapter,dict,wordStates,getWordKey))}
     <p>Пройдено частей · ${Object.keys(partProgressMap[currentChapter.id]?.completed || {}).length}</p></div>` : ''}
     <div class="card"><h3>Часто открываешь без фуриганы</h3>
@@ -2718,6 +3114,7 @@ function noteLookup(span) {
 
 function syncSupport() {
   const mode = settings.supportMode || 'study';
+  syncSceneProbeButton();
   $('#reader-part-checkpoint').hidden = mode === 'control';
   $('#support-mode').value = mode;
   $('#reader-content').classList.toggle('plain',mode !== 'study');
@@ -2783,6 +3180,7 @@ function wireEvents() {
     refreshReaderFuriganaAndClasses();
   };
   $('#prepare-next').onclick = showPlan;
+  $('#btn-scene-probe')?.addEventListener('click', openSceneProbe);
   $('#quiz-size').onchange = e => {
     settings.quizSize = Number(e.target.value);
     saveSettings(settings);
@@ -2801,6 +3199,17 @@ function wireEvents() {
 
   // Reader Word Tap
   $('#reader-content')?.addEventListener('click', (ev) => {
+    const rubyBtn = ev.target.closest('.para-ruby-btn');
+    if (rubyBtn) {
+      const pEl = rubyBtn.closest('.reader-para');
+      if (pEl) {
+        for (const sp of pEl.querySelectorAll('.tok.tok-probe')) {
+          revealProbeSpan(sp, { markHint: false });
+        }
+        pEl.querySelector('.para-ruby-btn')?.remove();
+      }
+      return;
+    }
     const tokEl = ev.target.closest('.tok');
     if (!tokEl) return;
     if (settings.supportMode === 'control') {
@@ -2810,6 +3219,10 @@ function wireEvents() {
       else marks.push(id);
       saveSettings(settings);
       syncSupport();
+      return;
+    }
+    if ((settings.supportMode || 'study') === 'study' && tokEl.classList.contains('tok-probe')) {
+      revealProbeSpan(tokEl, { markHint: true });
       return;
     }
     noteLookup(tokEl);
@@ -2822,7 +3235,7 @@ function wireEvents() {
   if ($('#btn-close-sheet')) $('#btn-close-sheet').onclick = closeInspectorSheet;
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
-      if (activeQuiz) closeQuizModal();
+      if (activeQuiz || activeSceneProbe) closeQuizModal();
       closeInspectorSheet();
       $('#quick-style-pop')?.classList.add('hidden');
     }
@@ -2980,6 +3393,29 @@ function wireEvents() {
       settings.enableCompoundTyping = e.target.checked;
       saveSettings(settings);
       renderPartCheckpoint();
+    };
+  }
+  if ($('#set-checkpoint-mode')) {
+    $('#set-checkpoint-mode').onchange = (e) => {
+      settings.checkpointMode = e.target.value === 'full' ? 'full' : 'short';
+      try { localStorage.removeItem(draftKey + 'part'); } catch {}
+      saveSettings(settings);
+      renderPartCheckpoint();
+    };
+  }
+  if ($('#set-include-external')) {
+    $('#set-include-external').onchange = (e) => {
+      settings.includeExternalInCheckpoint = e.target.checked;
+      try { localStorage.removeItem(draftKey + 'part'); } catch {}
+      saveSettings(settings);
+      renderPartCheckpoint();
+    };
+  }
+  if ($('#set-try-before-furigana')) {
+    $('#set-try-before-furigana').onchange = (e) => {
+      settings.tryBeforeFurigana = e.target.checked;
+      saveSettings(settings);
+      refreshReaderFuriganaAndClasses();
     };
   }
 

@@ -183,7 +183,160 @@ export function grammarHint(tok) {
 }
 
 // A checkpoint prioritizes new material. The separate SRS screen keeps its size limit.
-export function checkpointSession(deck, settings, states, step) {
+function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 0) {
+  const now = Number(settings.now) || Date.now();
+  const hintSurfaces = new Set();
+  const hintChars = new Set();
+  for (const h of Object.values(settings.hints || {})) {
+    if (!h?.surface) continue;
+    if (h.last && now - h.last > 7 * 86400000) continue;
+    hintSurfaces.add(h.surface);
+    for (const c of h.surface) if (/\p{Script=Han}/u.test(c)) hintChars.add(c);
+  }
+  const origTargetSet = new Set(deck.targetKanji || []);
+  const remaining = new Set(deck.targetKanji || []);
+  const usedWords = new Set();
+  const usedChars = new Set();
+  const readings = [];
+
+  const validGroups = (deck.groups || []).filter((q) =>
+    Array.isArray(q.kanjiList) &&
+    new Set(q.kanjiList).size === q.kanjiList.length &&
+    q.kanjiBreakdown?.map((k) => k.reading).join('') === q.correct
+  );
+  const partSingles = (deck.questions || []).filter((q) => q.source === 'part' && q.type === 'transfer_reading');
+
+  const scoreCandidate = (cand) => {
+    const word = cand.word || cand.transferWord || cand.ch || '';
+    const targets = cand.kanjiList
+      ? cand.kanjiList.filter((c) => remaining.has(c))
+      : (remaining.has(cand.ch) ? [cand.ch] : []);
+    if (!targets.length) return -9999;
+    const hintHit = hintSurfaces.has(word) || targets.some((c) => hintChars.has(c));
+    const maxOcc = Math.max(0, ...targets.map((c) => deck.occMap?.get?.(c)?.count || 0));
+    const multiTargetBonus = targets.length >= 2 ? 80 + targets.length * 10 : 0;
+    const isCompoundWord = [...word].length >= 2;
+    return (hintHit ? 200 : 0) +
+      multiTargetBonus +
+      (maxOcc >= 2 ? 40 : 0) +
+      (cand.fromNovel && isCompoundWord ? 25 : 0) +
+      (((cand.ch?.codePointAt?.(0) || 0) + step) % 7);
+  };
+
+  const tryPickReading = (allowPartnerOverlap) => {
+    while (readings.length < 3 && remaining.size > 0) {
+      const pool = [];
+      for (const g of validGroups) {
+        const targets = g.kanjiList.filter((c) => remaining.has(c));
+        if (!targets.length) continue;
+        pool.push({ ...g, targets, _sc: scoreCandidate(g) });
+      }
+      for (const s of partSingles) {
+        if (!remaining.has(s.ch)) continue;
+        pool.push({ ...s, targets: [s.ch], _sc: scoreCandidate(s) });
+      }
+      if (!pool.length) break;
+      pool.sort((a, b) => b._sc - a._sc);
+      const best = pool.find((cand) => {
+        const word = cand.word || cand.transferWord || cand.ch;
+        if (!word || usedWords.has(word)) return false;
+        const wordHan = [...word].filter((c) => /\p{Script=Han}/u.test(c));
+        if (cand.targets.some((c) => usedChars.has(c))) return false;
+        if (!allowPartnerOverlap && wordHan.some((c) => usedChars.has(c))) return false;
+        return true;
+      });
+      if (!best) break;
+      const { _sc, ...clean } = best;
+      const word = clean.word || clean.transferWord || clean.ch;
+      readings.push(clean);
+      usedWords.add(word);
+      for (const c of clean.targets) remaining.delete(c);
+      for (const c of word) if (/\p{Script=Han}/u.test(c)) usedChars.add(c);
+    }
+  };
+  tryPickReading(false);
+  if (readings.length < 3 && remaining.size > 0) tryPickReading(true);
+
+  const reviews = [];
+  const quota = Math.max(0, Math.min(settings.reviewQuota ?? 3, 3));
+  for (const ch of deck.reviewKanji || []) {
+    if (reviews.length >= quota) break;
+    if (usedChars.has(ch)) continue;
+    const s = states.get(ch);
+    const wantMeaning = s?.retrySkill ? s.retrySkill === 'meaning' : s?.lastSkill === 'reading';
+    const options = (deck.questions || []).filter((q) => {
+      if (q.source !== 'srs' || q.ch !== ch) return false;
+      const w = q.word || q.transferWord || q.ch;
+      if (usedWords.has(w)) return false;
+      return ![...w].some((c) => /\p{Script=Han}/u.test(c) && usedChars.has(c));
+    });
+    if (!options.length) continue;
+    const picked = options.find((q) => q.exactRetry)
+      || options.find((q) => (q.type === 'meaning') === wantMeaning)
+      || options.find((q) => q.type !== 'meaning')
+      || options[0];
+    reviews.push(picked);
+    const w = picked.word || picked.transferWord || picked.ch;
+    usedWords.add(w);
+    for (const c of w) if (/\p{Script=Han}/u.test(c)) usedChars.add(c);
+  }
+
+  const flex = [];
+  if (readings.length + reviews.length < 7) {
+    const mPool = (deck.questions || []).filter((q) => {
+      if (q.source !== 'part' || q.type !== 'meaning' || !q.correct) return false;
+      const w = q.word || q.transferWord || q.ch;
+      if (!w || usedWords.has(w)) return false;
+      return ![...w].some((c) => /\p{Script=Han}/u.test(c) && usedChars.has(c));
+    });
+    mPool.sort((a, b) => {
+      const aw = a.word || a.transferWord || a.ch;
+      const bw = b.word || b.transferWord || b.ch;
+      const asc = (hintSurfaces.has(aw) ? 100 : 0) + (a.phrase ? 40 : 0) + (a.fromNovel ? 20 : 0);
+      const bsc = (hintSurfaces.has(bw) ? 100 : 0) + (b.phrase ? 40 : 0) + (b.fromNovel ? 20 : 0);
+      return bsc - asc;
+    });
+    if (mPool[0]) {
+      const m = mPool[0];
+      flex.push(m);
+      const w = m.word || m.transferWord || m.ch;
+      usedWords.add(w);
+      for (const c of w) if (/\p{Script=Han}/u.test(c)) usedChars.add(c);
+    }
+  }
+
+  const questions = [...readings, ...reviews, ...flex];
+  const testedTargets = new Set();
+  for (const q of [...readings, ...flex]) {
+    if (Array.isArray(q.targets)) {
+      for (const c of q.targets) if (origTargetSet.has(c)) testedTargets.add(c);
+    } else if (q.ch && origTargetSet.has(q.ch)) {
+      testedTargets.add(q.ch);
+    }
+  }
+  const allPartTargets = deck.targetKanji || [];
+  const untested = allPartTargets.filter((c) => !testedTargets.has(c));
+
+  return {
+    ...deck,
+    questions,
+    targetKanji: allPartTargets.filter((c) => testedTargets.has(c)),
+    deferred: [],
+    untested,
+    allPartTargets,
+    reviewKanji: reviews.map((q) => q.ch),
+    meaningCount: flex.length,
+    readingCount: readings.length,
+    compoundTypingCount: readings.filter((q) => q.source === 'compound').length,
+    synthesisCount: 0,
+    mode: 'short'
+  };
+}
+
+export function checkpointSession(deck, settings = {}, states = new Map(), step = 0) {
+  if (settings?.checkpointMode === 'short') {
+    return shortCheckpointSession(deck, settings, states, step);
+  }
   const remaining = new Set(deck.targetKanji);
   const readings = [], meanings = [], reviews = [], deferred = [];
   const used = new Set();
@@ -239,8 +392,9 @@ export function checkpointSession(deck, settings, states, step) {
   }
   return {...deck, questions:[...meanings,...readings,...reviews],
     targetKanji:deck.targetKanji.filter(c => !deferred.includes(c)), deferred,
+    allPartTargets: deck.targetKanji,
     reviewKanji:reviews.map(q=>q.ch), meaningCount:meanings.length, readingCount:readings.length,
-    compoundTypingCount:readings.filter(q=>q.source==='compound').length, synthesisCount:0};
+    compoundTypingCount:readings.filter(q=>q.source==='compound').length, synthesisCount:0, mode:'full'};
 }
 
 // Only localize a wrong answer if a single kana substitution has an unambiguous
@@ -326,7 +480,7 @@ export function scheduleCheckpoint(prev, observations, context) {
       const key = evidenceKey(o);
       const old = updated.wordSkills[key] || {};
       updated.wordSkills[key] = {attempts:(old.attempts || 0)+1,hits:(old.hits || 0)+Number(o.correct),last:now};
-      if (!o.correct) open.set(key,{...o, due:now + (o.partial ? 1 : 6)*3600000});
+      if (!o.correct) open.set(key,{...o, due:now + (o.partial ? 1 : (context.retryDelayHours || 6))*3600000});
       else if (now >= (open.get(key)?.due || 0)) open.delete(key);
     }
     if (o.correct) updated.lastSkill = o.skill;
@@ -365,4 +519,85 @@ export function scheduleCheckpoint(prev, observations, context) {
     }
   }
   return {updated,cleanPass,neutral:!observations.length};
+}
+
+export function selectFuriganaProbes(tokens = [], { max = 3, isEligible, priorityOf, keyOf } = {}) {
+  if (!Array.isArray(tokens) || max <= 0) return new Set();
+  const byKey = new Map();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (!tok || (isEligible && !isEligible(tok, i))) continue;
+    const key = keyOf ? keyOf(tok, i) : (tok.b || tok.s || String(i));
+    if (byKey.has(key)) continue;
+    const prio = priorityOf ? Number(priorityOf(tok, i)) || 0 : 0;
+    byKey.set(key, { idx: i, prio });
+  }
+  const ranked = [...byKey.values()].sort((a, b) => b.prio - a.prio || a.idx - b.idx);
+  return new Set(ranked.slice(0, max).map((x) => x.idx));
+}
+
+export function pickNextSceneProbeParagraph(chapter, afterParaIdx = 0, usedIndices = new Set()) {
+  const paras = chapter?.paragraphs || [];
+  if (!paras.length) return null;
+  const used = usedIndices instanceof Set ? usedIndices : new Set(usedIndices || []);
+  const start = Math.max(0, Math.min(Number(afterParaIdx) || 0, paras.length - 1));
+  const order = [];
+  for (let i = start; i < paras.length; i++) order.push(i);
+  for (let i = 0; i < start; i++) order.push(i);
+
+  const plainOf = (p) => (p?.t || []).map((t) => t.s || '').join('').trim();
+  const countKanji = (s) => (s.match(/[\u4E00-\u9FFF\u3400-\u4DBF]/g) || []).length;
+
+  let fallback = null;
+  for (const idx of order) {
+    if (used.has(idx)) continue;
+    const para = paras[idx];
+    const text = plainOf(para);
+    const kCount = countKanji(text);
+    if (kCount >= 2 && text.length >= 25 && text.length <= 220) {
+      return { pIdx: idx, para, text };
+    }
+    if (!fallback && kCount >= 1 && text.length >= 10) {
+      fallback = { pIdx: idx, para, text };
+    }
+  }
+  if (fallback) return fallback;
+  for (const idx of order) {
+    const para = paras[idx];
+    const text = plainOf(para);
+    if (countKanji(text) >= 1 && text.length >= 10) return { pIdx: idx, para, text };
+  }
+  return null;
+}
+
+export function summarizeSceneProbes(probes = [], now = new Date()) {
+  const list = Array.isArray(probes) ? probes : [];
+  const todayKey = [now.getFullYear(), now.getMonth() + 1, now.getDate()].join('-');
+  const causeCounts = new Map();
+  let scoreSum = 0;
+  let todayDone = 0;
+  for (const p of list) {
+    if (!p) continue;
+    scoreSum += Number(p.score) || 0;
+    if (p.day === todayKey) todayDone++;
+    for (const c of p.causes || []) {
+      if (!c) continue;
+      causeCounts.set(c, (causeCounts.get(c) || 0) + 1);
+    }
+  }
+  let topCause = '';
+  let topCount = 0;
+  for (const [cause, cnt] of causeCounts.entries()) {
+    if (cnt > topCount) {
+      topCause = cause;
+      topCount = cnt;
+    }
+  }
+  return {
+    count: list.length,
+    avgScore: list.length ? Number((scoreSum / list.length).toFixed(2)) : 0,
+    topCause,
+    todayDone,
+    recent: list.slice(-5).reverse()
+  };
 }

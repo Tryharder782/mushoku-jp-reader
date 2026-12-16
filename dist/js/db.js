@@ -85,6 +85,9 @@ export const DEFAULT_SETTINGS = {
   testSkipJlpt: 0, // 0 = ничего не пропускать, 5 = пропускать N5, 4 = N5+N4
   reviewQuota: 3,
   enableCompoundTyping: true,
+  checkpointMode: 'short', // 'short' | 'full'
+  includeExternalInCheckpoint: false,
+  tryBeforeFurigana: true,
   quizSize: 10,
   rubySize: 55,
   autoKnownOnQuizPass: true,

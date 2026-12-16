@@ -1369,3 +1369,144 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
 .recall-row strong { text-align:right; }
 .quiz-body .quiz-compound-word, .quiz-body .quiz-transfer-word { overflow-wrap:anywhere; }
 #word-recall input { width:100%; min-width:0; }
+
+/* v20 P1: Short Checkpoint Mode, Kana-First Reveal, Try-Before-Furigana, Scene Probe */
+.cp-mode-toggle {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  margin: 6px 0 4px;
+}
+.cp-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.cp-mode-btn.active {
+  background: var(--accent);
+  color: #121418;
+}
+
+.tok-probe {
+  text-decoration: underline dashed var(--learning);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
+  background: rgba(56, 189, 248, 0.08);
+  border-radius: 4px;
+  padding: 0 1px;
+}
+.tok-probe-revealed {
+  background: rgba(56, 189, 248, 0.12);
+}
+.para-ruby-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  padding: 1px 7px;
+  min-height: 24px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.para-ruby-btn:hover, .para-ruby-btn:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kana-check-box {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.kana-check-hint {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.kana-check-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.kana-check-actions button {
+  flex: 1 1 140px;
+  min-height: 40px;
+}
+.kana-recognized-note {
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--learning);
+}
+
+.reading-tools .outline-btn {
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: 13px;
+}
+.scene-probe-text {
+  font-family: var(--jp-font);
+  font-size: var(--reader-size);
+  line-height: 2.05;
+  padding: 14px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  word-break: break-word;
+}
+.scene-probe-tok {
+  cursor: pointer;
+  border-radius: 4px;
+  padding: 1px 0;
+}
+.scene-probe-tok.marked {
+  outline: 1.5px dashed var(--accent);
+  background: var(--accent-soft);
+}
+.scene-probe-gloss {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--accent);
+  background: var(--surface-2);
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+.probe-score-row, .probe-cause-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.probe-chip-btn {
+  flex: 1 1 auto;
+  min-height: 38px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.probe-chip-btn.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}

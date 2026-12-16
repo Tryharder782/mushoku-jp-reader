@@ -93,6 +93,7 @@
               <option value="control">Контрольный</option>
             </select></label>
             <button class="outline-btn" id="prepare-next">Подготовка к главе</button>
+            <button type="button" class="outline-btn" id="btn-scene-probe">Проба абзаца</button>
           </div>
           <div class="reading-panel" id="preparation" hidden></div>
           <div class="reading-panel" id="control-note" hidden></div>
@@ -202,11 +203,24 @@
             <div class="setting-field">
               <label><input type="checkbox" id="set-show-rare-always" checked /> Всегда показывать фуригану на редких/литературных чтениях (даже если кандзи знакомый)</label>
             </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-try-before-furigana" checked /> Попытка чтения до фуриганы на 2–3 словах абзаца (в умном учебном режиме)</label>
+            </div>
           </div>
 
           <div class="card">
             <h3>Чтение по частям и закрепление кандзи</h3>
-            <p class="muted-sm">После части проверяем все новые кандзи. Одно слово может проверить несколько чтений. При переходе вперёд без теста кандзи из оставленной части попадут в очередь.</p>
+            <p class="muted-sm">После части работает короткий контроль (до 7 вопросов: новые чтения + повторение). В режиме «Полный v19» проверяются все новые кандзи части. При переходе вперёд без теста кандзи из оставленной части попадут в очередь.</p>
+            <div class="setting-field">
+              <label>Режим контроля после части:</label>
+              <select id="set-checkpoint-mode">
+                <option value="short" selected>Короткий P1 · до 7 вопросов (быстро и без перегруза)</option>
+                <option value="full">Полный v19 · все новые кандзи части</option>
+              </select>
+            </div>
+            <div class="setting-field">
+              <label><input type="checkbox" id="set-include-external" /> Подмешивать внешние повседневные слова в тест после части</label>
+            </div>
             <label class="setting-field">Размер отдельной тренировки SRS до повторных попыток
               <select id="quiz-size"><option value="6">6 вопросов</option><option value="10">10 вопросов</option><option value="16">16 вопросов</option><option value="0">Все вопросы</option></select>
             </label><p class="muted-sm">Вопросы об одном слове разделены. Первую попытку учитываем отдельно. «Не знаю» сразу открывает ответ. Повтор через 10 минут для слов, «Частично» — через час.</p>

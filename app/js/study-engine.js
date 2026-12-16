@@ -603,7 +603,7 @@ export function studyCard(card,dict) {
   return {...card,ru:evidence.gloss,sentence:card.sentence || evidence.row?.phrase || ''};
 }
 
-export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
+export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowExternal = true, maxPara = Infinity } = {}) {
   const kanjiMap = dict?.kanjiMap || {};
   if (!dict?.kanjiToEntries?.size && dict?.entries?.length && typeof dict.buildKanjiIndex === 'function') {
     dict.buildKanjiIndex();
@@ -619,14 +619,19 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     seenSurf.add(nf.surface);
     seenNovelWords.add(nf.surface);
     const ev = studyEvidence(nf.surface,nf.wordReading,dict);
-    if (ev) novelForms.push({...nf,meaningRu:nf.sceneSense ? briefSense(nf.sceneSense) :
+    if (ev) novelForms.push({...nf,
+      sourceOrigin: 'part',
+      sourceLabel: 'Из этой части',
+      meaningRu:nf.sceneSense ? briefSense(nf.sceneSense) :
       ev.row?.sense && ev.row.phrase && nf.phrase !== ev.row.phrase ? '' : ev.gloss});
   }
 
-  // 1b. Words seen in earlier chapters of the novel
+  // 1b. Words seen in earlier parts/chapters of the novel
   const histArr = studyIndex(dict)?.byChar.get(ch) || [];
-  for (const {chapter,word:wordBase,reading:r,id:dictId,phrase} of histArr) {
-    if (chapter >= currentChIdx || wordBase.length < 2 || wordBase.includes('々')) continue;
+  for (const {chapter,p,word:wordBase,reading:r,id:dictId,phrase} of histArr) {
+    const isEarlierChapter = chapter < currentChIdx;
+    const isEarlierPart = chapter === currentChIdx && typeof p === 'number' && p < maxPara;
+    if ((!isEarlierChapter && !isEarlierPart) || wordBase.length < 2 || wordBase.includes('々')) continue;
     seenNovelWords.add(wordBase);
     if (seenSurf.has(wordBase)) continue;
     const e = dictId ? dict.getEntry(dictId) : null;
@@ -637,6 +642,8 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
     if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
 
     seenSurf.add(wordBase);
+    const sourceOrigin = isEarlierPart ? 'earlier_part' : 'earlier_chapter';
+    const sourceLabel = isEarlierPart ? 'Из прошлых частей' : 'Из прошлых глав';
     novelForms.push({
       id: e?.id || '',
       surface: wordBase, phrase,
@@ -647,72 +654,82 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0) {
       readingType: hit.type || '',
       tier: hit.tier || 2,
       fromNovel: true,
+      sourceOrigin,
+      sourceLabel,
       score: 28 + (wordBase.length === 2 ? 12 : 4)
     });
   }
 
-  // 2. Outside-novel dictionary compounds
+  // 2. Outside-novel dictionary compounds (only when external transfer is allowed)
   const outsideForms = [];
-  const pool = [...(dict?.kanjiToEntries?.get?.(ch) || [])];
-  // Expand scan to all entries if kanjiToEntries has sparse compounds for this kanji
-  if (pool.length < 6 && dict?.entries?.length) {
-    for (const e of dict.entries) {
-      if (!e?.ru?.length || e.reg === 'archaic') continue;
-      if ((e.k?.[0] || '').includes(ch)) pool.push(e);
+  if (allowExternal) {
+    const pool = [...(dict?.kanjiToEntries?.get?.(ch) || [])];
+    // Expand scan to all entries if kanjiToEntries has sparse compounds for this kanji
+    if (pool.length < 6 && dict?.entries?.length) {
+      for (const e of dict.entries) {
+        if (!e?.ru?.length || e.reg === 'archaic') continue;
+        if ((e.k?.[0] || '').includes(ch)) pool.push(e);
+      }
     }
-  }
 
-  for (const e of pool) {
-    if (!e?.ru?.length || e.reg === 'archaic') continue;
-    const surf = e.k?.[0];
-    if (!surf || seenSurf.has(surf) || seenNovelWords.has(surf) || !spokenForm(e,surf,e.r,dict)) continue;
-    const chars = [...surf];
-    if (chars.length < 2 || chars.length > 4 || surf.includes('々')) continue;
+    for (const e of pool) {
+      if (!e?.ru?.length || e.reg === 'archaic') continue;
+      const surf = e.k?.[0];
+      if (!surf || seenSurf.has(surf) || seenNovelWords.has(surf) || !spokenForm(e,surf,e.r,dict)) continue;
+      const chars = [...surf];
+      if (chars.length < 2 || chars.length > 4 || surf.includes('々')) continue;
 
-    const al = alignWordReading(surf, e.r, kanjiMap);
-    if (al.length !== extractKanjiChars(surf).length) continue;
-    const hit = al.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
-    const mh = hit ? katakanaToHiragana(hit.matched) : '';
-    if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
+      const al = alignWordReading(surf, e.r, kanjiMap);
+      if (al.length !== extractKanjiChars(surf).length) continue;
+      const hit = al.find((a) => a.char === ch && a.matched && a.baseReading !== null && a.type !== 'составное');
+      const mh = hit ? katakanaToHiragana(hit.matched) : '';
+      if (!mh || !/^[ぁ-ゖ]+$/.test(mh)) continue;
 
-    const rTier = hit.tier || 3;
-    if (rTier >= 3) continue;
-    if (rTier === 2 && !((e.j >= 3) || (e.j >= 1 && hit.type === 'кунъёми'))) continue;
+      const rTier = hit.tier || 3;
+      if (rTier >= 3) continue;
+      if (rTier === 2 && !((e.j >= 3) || (e.j >= 1 && hit.type === 'кунъёми'))) continue;
 
-    const isEveryday = true;
-    seenSurf.add(surf);
-    const jlptScore = e.j >= 4 ? 65 : (e.j === 3 ? 52 : (e.j === 2 ? 34 : (e.j === 1 ? 18 : -50)));
-    const sc =
-      (rTier === 1 ? 65 : 15) +
-      jlptScore +
-      (e.c ? 14 : 0) +
-      (chars.length === 2 ? 14 : 5) -
-      (e.reg === 'literary' ? 28 : 0);
+      const isEveryday = true;
+      seenSurf.add(surf);
+      const jlptScore = e.j >= 4 ? 65 : (e.j === 3 ? 52 : (e.j === 2 ? 34 : (e.j === 1 ? 18 : -50)));
+      const sc =
+        (rTier === 1 ? 65 : 15) +
+        jlptScore +
+        (e.c ? 14 : 0) +
+        (chars.length === 2 ? 14 : 5) -
+        (e.reg === 'literary' ? 28 : 0);
 
-    outsideForms.push({
-      id: e.id,
-      surface: surf,
-      wordReading: e.r,
-      meaningRu: briefSense(e.ru[0]),
-      targetReading: mh,
-      baseReading: katakanaToHiragana(hit.baseReading || mh),
-      readingType: hit.type || '',
-      tier: rTier,
-      jlpt: e.j || 0,
-      isEveryday,
-      fromNovel: false,
-      score: sc
-    });
+      outsideForms.push({
+        id: e.id,
+        surface: surf,
+        wordReading: e.r,
+        meaningRu: briefSense(e.ru[0]),
+        targetReading: mh,
+        baseReading: katakanaToHiragana(hit.baseReading || mh),
+        readingType: hit.type || '',
+        tier: rTier,
+        jlpt: e.j || 0,
+        isEveryday,
+        fromNovel: false,
+        sourceOrigin: 'external',
+        sourceLabel: 'Внешнее слово',
+        score: sc
+      });
+    }
   }
 
   // A single-character token needs a real phrase to disambiguate its reading.
   if (!novelForms.length && !outsideForms.length) {
     const row = histArr.find(x => x.word === ch && x.phrase?.length > 1 &&
-      (x.chapter < currentChIdx || (x.chapter === currentChIdx && occ?.seenWords?.has(ch))));
+      (x.chapter < currentChIdx || (x.chapter === currentChIdx && ((typeof x.p === 'number' && x.p < maxPara) || occ?.seenWords?.has(ch)))));
     const scene = occ?.scenes?.get(ch);
-    if (row && (!scene || row.reading === scene.wordReading)) novelForms.push({surface:ch,wordReading:row.reading,targetReading:row.reading,
-      baseReading:row.reading,meaningRu:scene ? briefSense(scene.sceneSense) : studyEvidence(ch,row.reading,dict)?.gloss || '',
-      phrase:scene?.phrase || row.phrase,fromNovel:true,score:1});
+    if (row && (!scene || row.reading === scene.wordReading)) {
+      const origin = occ?.seenWords?.has(ch) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
+      const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
+      novelForms.push({surface:ch,wordReading:row.reading,targetReading:row.reading,
+        baseReading:row.reading,meaningRu:scene ? briefSense(scene.sceneSense) : studyEvidence(ch,row.reading,dict)?.gloss || '',
+        phrase:scene?.phrase || row.phrase,fromNovel:true,sourceOrigin:origin,sourceLabel,score:1});
+    }
   }
   novelForms.sort((a, b) => b.score - a.score);
   outsideForms.sort((a, b) => b.score - a.score);
@@ -730,11 +747,12 @@ export function findTransferWordForKanji(ch, dict, seenWords = new Set(), prefer
   return outsideForms[0];
 }
 
-function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirst = true, familiarKanjiSet = new Set(), previous } = {}) {
-  const { novelForms, outsideForms } = collectKanjiWordForms(ch, occ, dict, currentChIdx);
+function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirst = true, familiarKanjiSet = new Set(), previous, allowExternal = true, maxPara = Infinity } = {}) {
+  const { novelForms, outsideForms } = collectKanjiWordForms(ch, occ, dict, currentChIdx, { allowExternal, maxPara });
   const rank = f => f.score + (previous?.readings?.[f.targetReading] ? 35 : 0) +
     (extractKanjiChars(f.surface).every(c => c === ch || familiarKanjiSet.has(c)) ? 55 : 0)
     - (previous?.lastWord === f.surface ? 120 : 0);
+  if (previous) novelForms.sort((a, b) => rank(b) - rank(a));
   outsideForms.sort((a,b) => rank(b)-rank(a));
   const allForms = [...novelForms, ...outsideForms];
   if (!allForms.length) return [];
@@ -778,18 +796,19 @@ function selectMultiWordForms(ch, occ, dict, currentChIdx = 0, { preferNovelFirs
 function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, seed, sourceTag, reviewLabel = '', stage = 1, sameAsA = null }) {
   const kInfo = kanjiMap[ch];
   const meaning = conciseKanjiMeaning(kInfo);
-  let formBadge = form.fromNovel ? 'Слово из ранобэ (без контекста)' : 'Новое сочетание (вне ранобэ)';
+  const sourceLabel = form.sourceLabel || (form.fromNovel ? 'Из ранобэ' : 'Внешнее слово');
+  let formBadge = sourceLabel;
   if (sameAsA) {
     if (form.targetReading !== sameAsA.targetReading) {
-      formBadge = form.fromNovel ? 'Слово из ранобэ · другое чтение' : 'Новое сочетание · другое чтение';
+      formBadge = `${sourceLabel} · другое чтение`;
     } else if (!form.fromNovel && sameAsA.fromNovel) {
-      formBadge = 'Новое сочетание (вне ранобэ)';
+      formBadge = 'Внешнее слово';
     } else {
-      formBadge = form.fromNovel ? 'Другое слово из ранобэ' : 'Другое слово вне ранобэ';
+      formBadge = `${sourceLabel} · другое слово`;
     }
   }
   if (reviewLabel) {
-    formBadge = `${reviewLabel} · ${form.fromNovel ? 'слово из ранобэ' : 'вне ранобэ'}`;
+    formBadge = `${reviewLabel} · ${sourceLabel.toLowerCase()}`;
   }
 
   return {
@@ -798,6 +817,8 @@ function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, se
     stage,
     type: 'transfer_reading',
     fromNovel: !!form.fromNovel,
+    sourceOrigin: form.sourceOrigin || (form.fromNovel ? 'novel' : 'external'),
+    sourceLabel,
     source: sourceTag,
     formBadge,
     promptLabel: form.fromNovel
@@ -817,13 +838,16 @@ function makeWordReadingQuestion({ ch, form, occ, kanjiMap, familiarKanjiSet, se
 
 function makeMeaningQuestion({ ch, occ, kanjiMap, familiarKanjiSet, referenceForm, seed, sourceTag, reviewLabel = '', stage = 2 }) {
   const meaning = referenceForm.meaningRu;
+  const sourceLabel = referenceForm?.sourceLabel || (referenceForm?.fromNovel ? 'Из ранобэ' : 'Внешнее слово');
   return {
     id: `${ch}:mn`,
     ch,
     stage,
     type: 'meaning',
     source: sourceTag,
-    formBadge: reviewLabel ? `${reviewLabel} · смысл слова` : 'Значение в слове',
+    sourceOrigin: referenceForm?.sourceOrigin || (referenceForm?.fromNovel ? 'novel' : 'external'),
+    sourceLabel,
+    formBadge: reviewLabel ? `${reviewLabel} · смысл (${sourceLabel.toLowerCase()})` : `${sourceLabel} · смысл слова`,
     promptLabel: 'Вспомни значение всего слова',
     correct: meaning,
     options: [],
@@ -838,7 +862,7 @@ function makeMeaningQuestion({ ch, occ, kanjiMap, familiarKanjiSet, referenceFor
   };
 }
 
-function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarKanjiSet, seed, sourceTag, reviewLabel = '', fullForms = true }) {
+function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarKanjiSet, seed, sourceTag, reviewLabel = '', fullForms = true, allowExternal = true, maxPara = Infinity }) {
   const kanjiMap = dict?.kanjiMap || {};
   const kInfo = kanjiMap[ch];
   if (!kInfo) return [];
@@ -850,6 +874,8 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     const answer = meaning ? briefSense(retry.gloss) : retry.reading;
     if (answer) return [{
       id:ch+':retry:'+retry.word, ch, stage:1, source:sourceTag, exactRetry:true,
+      sourceOrigin: retry.transfer ? 'external' : 'earlier_novel',
+      sourceLabel: 'Повтор · прежняя ошибка',
       formBadge:'Повтор · прежняя ошибка', fromNovel:!retry.transfer,
       transferWord:retry.word, phrase:retry.phrase, correct:answer, options:[],
       ...(meaning ? {type:'meaning',transferReading:retry.wordReading,transferMeaning:answer} :
@@ -859,7 +885,7 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   }
 
   const forms = selectMultiWordForms(ch, occ, dict, currentChIdx, {
-    preferNovelFirst: sourceTag === 'part', familiarKanjiSet, previous
+    preferNovelFirst: sourceTag === 'part', familiarKanjiSet, previous, allowExternal, maxPara
   });
 
   if (forms[0]) {
@@ -880,20 +906,31 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
   if (!ref && !forms.length) {
     const examples = studyIndex(dict)?.byChar.get(ch) || [];
     for (const row of examples) {
-      if (row.chapter >= currentChIdx && !occ?.seenWords.has(row.word)) continue;
+      const isEarlierChapter = row.chapter < currentChIdx;
+      const isEarlierPart = row.chapter === currentChIdx && ((typeof row.p === 'number' && row.p < maxPara) || occ?.seenWords?.has(row.word));
+      if (!isEarlierChapter && !isEarlierPart) continue;
       const ev = studyEvidence(row.word,row.reading,dict);
-      if (ev?.gloss) { ref = {surface:row.word,wordReading:row.reading,meaningRu:ev.gloss,phrase:row.phrase,fromNovel:true}; break; }
+      if (ev?.gloss) {
+        const origin = occ?.seenWords?.has(row.word) ? 'part' : (isEarlierPart ? 'earlier_part' : 'earlier_chapter');
+        const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
+        ref = {surface:row.word,wordReading:row.reading,meaningRu:ev.gloss,phrase:row.phrase,fromNovel:true,sourceOrigin:origin,sourceLabel};
+        break;
+      }
     }
   }
   if (!forms.length) {
     // Jukujikun and author ruby are evidence for the whole word only.
     const row = studyIndex(dict)?.byChar.get(ch)?.find(x=>x.word.length>1 &&
-      (x.chapter<currentChIdx || (x.chapter===currentChIdx && occ?.seenWords?.has(x.word))));
-    if (row) cards.push({type:'transfer_reading',id:ch+':whole:'+row.word,
-      ch,source:sourceTag,stage:1,fromNovel:true,wholeOnly:true,phrase:row.phrase,
-      formBadge:'Целиком · чтение из книги',transferWord:row.word,
-      wordReading:row.reading,wordMeaning:studyEvidence(row.word,row.reading,dict)?.gloss || '',
-      correct:normalizeHiraganaAnswer(row.reading),options:[]});
+      (x.chapter<currentChIdx || (x.chapter===currentChIdx && ((typeof x.p === 'number' && x.p < maxPara) || occ?.seenWords?.has(x.word)))));
+    if (row) {
+      const origin = occ?.seenWords?.has(row.word) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
+      const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
+      cards.push({type:'transfer_reading',id:ch+':whole:'+row.word,
+        ch,source:sourceTag,stage:1,fromNovel:true,wholeOnly:true,phrase:row.phrase,sourceOrigin:origin,sourceLabel,
+        formBadge: reviewLabel ? `${reviewLabel} · целиком (${sourceLabel.toLowerCase()})` : `Целиком · ${sourceLabel.toLowerCase()}`,
+        transferWord:row.word,wordReading:row.reading,wordMeaning:studyEvidence(row.word,row.reading,dict)?.gloss || '',
+        correct:normalizeHiraganaAnswer(row.reading),options:[]});
+    }
   }
   if (ref && (fullForms || !cards.length)) {
     cards.push(makeMeaningQuestion({
@@ -1329,6 +1366,7 @@ export function findSynthesisCompounds({
 
 function makeCompoundTypingQuestion({ comp, origin = 'novel' }) {
   const isSynth = origin === 'synthesis';
+  const sourceLabel = isSynth ? 'Внешнее слово' : 'Из этой части';
   return {
     id: `${comp.ch}:ct:${origin}:${comp.word}`,
     ch: comp.ch,
@@ -1339,7 +1377,9 @@ function makeCompoundTypingQuestion({ comp, origin = 'novel' }) {
     compoundOrigin: origin,
     source: 'compound',
     fromNovel: !isSynth,
-    formBadge: isSynth ? '🧩 Синтез кандзи · ввод чтения' : '⌨️ Ввод чтения · из ранобэ',
+    sourceOrigin: isSynth ? 'external' : 'part',
+    sourceLabel,
+    formBadge: isSynth ? 'Внешнее слово · синтез' : 'Из этой части · целиком',
     promptLabel: isSynth
       ? 'Новое слово из изученных кандзи — напишите полное чтение хираганой'
       : 'Напишите полное чтение сочетания из главы на хирагане',
@@ -1489,8 +1529,12 @@ export function buildPartQuizDeck({
 
       const crossChapter = Boolean(st.firstChapterId && chapter?.id && st.firstChapterId !== chapter.id);
       const stepOverdue = st.nextReviewStep !== undefined ? Math.max(0, studyStep - st.nextReviewStep) : 2;
+      const daysSince = (now - (st.updatedAt || st.lastReviewedAt || 0)) / 86400000;
+      const ageBonus = daysSince >= 5 ? 70 : (daysSince >= 0.75 ? 40 : 0);
+      const overdueDays = st.nextReviewAt ? Math.max(0, (now - st.nextReviewAt) / 86400000) : 0;
       const sc =
         (st.openReviews?.length ? 300 : 0) + (st.pending ? 135 : isLearning ? 120 : 40) +
+        ageBonus + Math.min(60, Math.floor(overdueDays * 10)) +
         ((st.lapses || 0) * 18) +
         (crossChapter ? 45 : 0) +
         Math.min(60, stepOverdue * 12) +
@@ -1503,7 +1547,11 @@ export function buildPartQuizDeck({
     reviewItems.push(...pool.slice(0, reviewQuota));
   }
 
+  const allowExternal = settings.includeExternalInCheckpoint !== undefined
+    ? Boolean(settings.includeExternalInCheckpoint)
+    : !settings.checkpointOnly;
   const bundleChIdx = currentChIdx >= 0 ? currentChIdx : 999;
+  const maxPara = currentChIdx >= 0 ? partStart : Infinity;
   const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}:s${studyStep}`;
 
   const wave1 = [];
@@ -1519,7 +1567,9 @@ export function buildPartQuizDeck({
       familiarKanjiSet,
       seed,
       sourceTag: 'part',
-      fullForms: true
+      fullForms: true,
+      allowExternal,
+      maxPara
     });
     for (const c of cards) {
       if (c.stage === 1) wave1.push(c);
@@ -1548,7 +1598,9 @@ export function buildPartQuizDeck({
       seed: `${seed}:rev`,
       sourceTag: 'srs',
       reviewLabel,
-      fullForms: needTwoCards
+      fullForms: needTwoCards,
+      allowExternal,
+      maxPara
     });
     // Cap review item at 2 cards (1 reading + optional meaning) so new part kanji lead cleanly
     for (const c of cards.slice(0, needTwoCards ? 2 : 1)) {
@@ -1574,7 +1626,7 @@ export function buildPartQuizDeck({
     }
 
     const reviewSet = new Set(reviewItems.map((x) => x.ch));
-    const synthPool = settings.checkpointOnly ? [] : findSynthesisCompounds({
+    const synthPool = (!allowExternal || settings.checkpointOnly) ? [] : findSynthesisCompounds({
       chapter,
       part,
       dict,
@@ -1602,6 +1654,7 @@ export function buildPartQuizDeck({
   }
 
   return {
+    chapterId: chapter?.id || '',
     targetKanji: targetItems.map((x) => x.ch),
     reviewKanji: reviewItems.map((x) => x.ch),
     dueSrsKanji: reviewItems.map((x) => x.ch),
@@ -1624,22 +1677,37 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
   const familiarKanjiSet = new Set();
   for (const kch of kanjiStates?.keys?.() || []) familiarKanjiSet.add(kch);
 
+  const allowExternal = settings?.includeExternalInCheckpoint !== undefined
+    ? Boolean(settings.includeExternalInCheckpoint)
+    : true;
+  const manifestChapters = dict?.manifest?.chapters || dict?.novelHistory?.chapters || [];
+  let maxReadChIdx = settings?.lastChapterId ? manifestChapters.findIndex((c) => c.id === settings.lastChapterId) : -1;
+  for (const st of kanjiStates?.values?.() || []) {
+    if (!st?.firstChapterId) continue;
+    const idx = manifestChapters.findIndex((c) => c.id === st.firstChapterId);
+    if (idx > maxReadChIdx) maxReadChIdx = idx;
+  }
+  const srsChIdx = maxReadChIdx >= 0 ? maxReadChIdx : 999;
+  const srsMaxPara = typeof settings?.maxReadPara === 'number' ? settings.maxReadPara : Infinity;
+
   const pool = [];
   for (const st of kanjiStates?.values?.() || []) {
     if (!st?.ch || !kanjiMap[st.ch]) continue;
     const index = studyIndex(dict);
     if (index && !index.byChar.has(st.ch) &&
-        !(dict.kanjiToEntries?.get(st.ch) || []).some(e=>e.k[0]?.length>=2 && e.k[0].length<=4 &&
-          spokenForm(e,e.k[0],e.r,dict))) continue;
+        (!allowExternal || !(dict.kanjiToEntries?.get(st.ch) || []).some(e=>e.k[0]?.length>=2 && e.k[0].length<=4 &&
+          spokenForm(e,e.k[0],e.r,dict)))) continue;
     if (st.status !== 'learning' && st.status !== 'known') continue;
     if (st.manualKnown && (!st.nextReviewAt || st.nextReviewAt > now)) continue;
     const isDueTime = !st.nextReviewAt || st.nextReviewAt <= now;
     const isDueStep = st.nextReviewStep != null && studyStep >= st.nextReviewStep;
     if (!isDueTime && !isDueStep) continue;
 
+    const daysSince = (now - (st.updatedAt || st.lastReviewedAt || 0)) / 86400000;
+    const ageBonus = daysSince >= 5 ? 70 : (daysSince >= 0.75 ? 40 : 0);
     const sc =
       (st.openReviews?.length ? 300 : 0) + (st.pending ? 115 : st.status === 'learning' ? 100 : 40) +
-      ((st.lapses || 0) * 15) +
+      ageBonus + ((st.lapses || 0) * 15) +
       (isDueTime || isDueStep ? 50 : 0) -
       (st.srsBox || 0) * 5;
     pool.push({ ch: st.ch, sc, updatedAt: st.updatedAt || 0 });
@@ -1658,12 +1726,14 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
       ch: item.ch,
       occ: null,
       dict,
-      currentChIdx: 999,
+      currentChIdx: srsChIdx,
       familiarKanjiSet, previous:kanjiStates.get(item.ch),
       seed,
       sourceTag:'srs',
       reviewLabel:'🔁 SRS',
-      fullForms:true
+      fullForms:true,
+      allowExternal,
+      maxPara: srsMaxPara
     });
     if (!cards.length) continue;
     picked.push(item);
@@ -1674,7 +1744,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
     }
   }
 
-  if (settings?.enableCompoundTyping !== false && picked.length >= 2) {
+  if (allowExternal && settings?.enableCompoundTyping !== false && picked.length >= 2) {
     const exposedOverride = new Set(
       [...(kanjiStates?.values?.() || [])]
         .filter((st) => st?.ch && (st.status === 'known' || st.status === 'learning'))
@@ -1688,7 +1758,7 @@ export function buildSrsReviewDeck({ dict, kanjiStates, limit = 12, studyStep = 
       kanjiStates,
       targetSet: activeSet,
       reviewSet: new Set(),
-      currentChIdx: 999,
+      currentChIdx: srsChIdx,
       exposedOverride,
       seed
     });

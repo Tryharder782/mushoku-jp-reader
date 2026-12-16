@@ -1,4 +1,5 @@
-import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession } from '../app/js/practice.js';
+import { checkpointSession, readingResults, scheduleCheckpoint, checkpointObservations, remember, chapterPlan, gapFor, record, gradeWord, wordQueue, grammarHint, shortSession, selectFuriganaProbes, pickNextSceneProbeParagraph, summarizeSceneProbes } from '../app/js/practice.js';
+import { DEFAULT_SETTINGS } from '../app/js/db.js';
 import { studyEvidence, studyCard, spokenForm, checkReading, readingCue, extractPartKanjiOccurrences, buildSrsReviewDeck } from '../app/js/study-engine.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,6 +12,8 @@ import {
   compileIdiomMatchers,
   detectIdioms,
   alignWordReading,
+  extractKanjiChars,
+  katakanaToHiragana,
   buildRubySegments,
   applyFuriganaVisibility,
   getFuriganaDedupKeys,
@@ -890,6 +893,151 @@ async function main() {
   assert.match(studyCard({surface:'目',reading:'め',sentence:'１枚目は'},store).ru,/порядковый/);
   for (const pair of ['敵方|てきがた','叩かれた|たたかれた','倒され|たおされ']) assert(pairKeys.has(pair),pair);
   console.log('✓ v19 P0 exact retries, neutral assistance, whole words, gloss and context');
+
+  // v20 P1 (06-11): short checkpoint, delayed reviews, kana-first metric, novel-only source, furigana & scene probes
+  assert.equal(DEFAULT_SETTINGS.checkpointMode, 'short');
+  assert.equal(DEFAULT_SETTINGS.includeExternalInCheckpoint, false);
+  assert.equal(DEFAULT_SETTINGS.tryBeforeFurigana, true);
+
+  const strictP1Deck = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[0],
+    dict: store,
+    kanjiStates: new Map(),
+    settings: { ...DEFAULT_SETTINGS, checkpointOnly: true },
+    studyStep: 1
+  });
+  assert(strictP1Deck.questions.length > 0 && strictP1Deck.questions.every((q) => q.fromNovel === true),
+    'P1·09 strict novel-only deck must exclude all external words when includeExternalInCheckpoint is false');
+  const shortP1 = checkpointSession(strictP1Deck, { ...DEFAULT_SETTINGS, checkpointMode: 'short' }, new Map(), 0);
+  assert.equal(shortP1.mode, 'short');
+  assert(shortP1.questions.length >= 1 && shortP1.questions.length <= 7, `P1·06 short checkpoint must be <=7 questions, got ${shortP1.questions.length}`);
+  assert(shortP1.readingCount <= 3 && shortP1.reviewKanji.length <= 3 && shortP1.meaningCount <= 1);
+  assert.deepEqual(shortP1.deferred, [], 'P1·06 short mode must not dump untested kanji into deferred pending debt');
+  assert.equal(shortP1.targetKanji.length + shortP1.untested.length, strictP1Deck.targetKanji.length);
+  assert.equal(shortP1.allPartTargets.length, strictP1Deck.targetKanji.length);
+  const shortWords = shortP1.questions.map((q) => q.word || q.transferWord || q.ch);
+  assert.equal(new Set(shortWords).size, shortWords.length, 'P1·06 short checkpoint must not repeat words');
+  const hintCand = strictP1Deck.questions.find((q) => q.source === 'part' && q.type === 'transfer_reading' && q.transferWord);
+  if (hintCand) {
+    const hintedShort = checkpointSession(strictP1Deck, {
+      ...DEFAULT_SETTINGS,
+      checkpointMode: 'short',
+      hints: { h1: { surface: hintCand.transferWord, count: 2, last: Date.now() } }
+    }, new Map(), 0);
+    assert(hintedShort.questions.some((q) => (q.word || q.transferWord) === hintCand.transferWord || q.targets?.includes(hintCand.ch) || q.ch === hintCand.ch),
+      'P1·06 short checkpoint must prioritize recently looked-up word/kanji');
+  }
+
+  // P1·07 delayed review priority & 24h/48h retry delay
+  const now20 = 100 * day;
+  const pausedStates = new Map();
+  const occ2 = extractPartKanjiOccurrences(ch218, adaptParts[2], store);
+  const earlierPool = Object.entries(store.novelHistory.kanji)
+    .filter(([kch, occs]) => !occ2.has(kch) && occs.some((o) => o[0] === 0 && o[1] < adaptParts[2].start)
+      && store.novelHistory.studyPairs.some((sp) => sp[3] === 0 && sp[4] < adaptParts[2].start && sp[0].includes(kch) && sp[0].length >= 2))
+    .slice(0, 15);
+  assert(earlierPool.length >= 6);
+  const errKanji = earlierPool[0][0];
+  const errPair = store.novelHistory.studyPairs.find((sp) => sp[3] === 0 && sp[4] < adaptParts[2].start && sp[0].includes(errKanji) && sp[0].length >= 2);
+  const errAl = alignWordReading(errPair[0], errPair[1], store.kanjiMap).find((a) => a.char === errKanji && a.matched);
+  earlierPool.forEach(([kch], i) => {
+    const isErr = i === 0 && errPair && errAl;
+    const isOld = i === 1 || i === 2;
+    pausedStates.set(kch, {
+      ch: kch,
+      status: 'learning',
+      firstChapterId: ch218.id,
+      firstPartStart: 0,
+      srsBox: isOld ? 1 : 0,
+      updatedAt: isOld ? now20 - 10 * day : now20 - 3600000,
+      nextReviewAt: now20 - (isOld ? 7 * day : 1000),
+      nextReviewStep: isOld ? 1 : 3,
+      openReviews: isErr ? [{ word: errPair[0], wordReading: errPair[1], skill: 'reading', reading: katakanaToHiragana(errAl.matched), due: now20 - 3600000 }] : []
+    });
+  });
+  const pausedDeck = buildPartQuizDeck({
+    chapter: ch218,
+    part: adaptParts[2],
+    dict: store,
+    kanjiStates: pausedStates,
+    settings: { ...DEFAULT_SETTINGS, checkpointOnly: true, reviewQuota: 3 },
+    studyStep: 5,
+    now: now20
+  });
+  const pausedShort = checkpointSession(pausedDeck, { ...DEFAULT_SETTINGS, checkpointMode: 'short', reviewQuota: 3, now: now20 }, pausedStates, 5);
+  assert(pausedShort.reviewKanji.length <= 3, 'P1·07 review cap must hold <=3 even after long pause');
+  assert.equal(pausedShort.reviewKanji[0], earlierPool[0][0], 'P1·07 openReviews error must rank #1 in delayed reviews');
+  assert(pausedShort.questions.every((q) => q.fromNovel === true), 'P1·09 paused checkpoint must stay strictly novel-only');
+  const delayed48 = scheduleCheckpoint({ ch: '研' }, checkpointObservations([{
+    type: 'transfer_reading', ch: '研', transferWord: '研究', wordReading: 'けんきゅう', correct: 'けん', fromNovel: true, answered: true, isCorrect: false
+  }], '研'), { studyStep: 10, now: now20, retryDelayHours: 48 });
+  assert.equal(delayed48.updated.openReviews[0].due, now20 + 48 * 3600000, 'P1·07 must respect 48h overflow retry delay');
+  assert.equal(delayed48.updated.readings['けん']?.streak || 0, 0, 'P1·08 miss must never increment reading streak');
+
+  // P1·08 independent kanaRecognized tracking
+  const kanaPrefs = {};
+  record(kanaPrefs, 'kanaRecognized', true, new Date(2026, 3, 2));
+  record(kanaPrefs, 'kanaRecognized', false, new Date(2026, 3, 2));
+  assert.deepEqual(kanaPrefs.recallHistory['2026-4-2'].kanaRecognized, { total: 2, hits: 1, partial: 0 });
+  assert.equal(kanaPrefs.recallHistory['2026-4-2'].reading, undefined);
+
+  // P1·09 read-so-far leakage check (same chapter earlier part allowed; later chapter excluded in SRS)
+  const earlierWordRow = store.novelHistory.studyPairs.find((r) => r[3] === 0 && r[4] >= adaptParts[0].start && r[4] < adaptParts[1].start && r[0].length >= 2 && !r[0].includes('々'));
+  if (earlierWordRow) {
+    const chKanji = extractKanjiChars(earlierWordRow[0])[0];
+    if (chKanji) {
+      const fSoFar = collectKanjiWordForms(chKanji, null, store, 0, { allowExternal: false, maxPara: adaptParts[1].start });
+      assert.equal(fSoFar.outsideForms.length, 0, 'P1·09 allowExternal:false must produce 0 outsideForms');
+      const pairMinPara = new Map();
+      for (const sp of store.novelHistory.studyPairs) {
+        const prevMin = pairMinPara.get(`${sp[3]}:${sp[0]}`);
+        if (prevMin === undefined || sp[4] < prevMin) pairMinPara.set(`${sp[3]}:${sp[0]}`, sp[4]);
+      }
+      for (const nf of fSoFar.novelForms) {
+        const idx0 = store.novelHistory.studyPairs.find((sp) => sp[0] === nf.surface && sp[1] === nf.wordReading);
+        if (idx0) assert(idx0[3] < 0 || pairMinPara.get(`0:${nf.surface}`) < adaptParts[1].start,
+          `P1·09 novelForm ${nf.surface} leaked from paragraph >= ${adaptParts[1].start}`);
+      }
+    }
+  }
+  const srsStrict = buildSrsReviewDeck({
+    dict: store,
+    kanjiStates: pausedStates,
+    limit: 6,
+    studyStep: 5,
+    settings: { ...DEFAULT_SETTINGS, lastChapterId: 'mt-218', includeExternalInCheckpoint: false },
+    now: now20
+  });
+  assert(srsStrict.questions.length > 0 && srsStrict.questions.every((q) => q.fromNovel === true),
+    'P1·09 standalone SRS with includeExternalInCheckpoint:false must strictly use read novel words');
+  for (const q of srsStrict.questions) {
+    const w = q.word || q.transferWord;
+    const chOccs = store.novelHistory.studyPairs.filter((sp) => sp[0] === w);
+    if (chOccs.length) assert(chOccs.some((sp) => sp[3] === 0), `P1·09 SRS leaked future-chapter word ${w}`);
+  }
+
+  // P1·10 selectFuriganaProbes & P1·11 scene probe helpers
+  const probeSet = selectFuriganaProbes([
+    { s: '研究' }, { s: '魔法' }, { s: '研究' }, { s: '大学' }, { s: '教室' }, { s: '先生' }
+  ], {
+    max: 3,
+    isEligible: (tok) => Boolean(tok.s),
+    priorityOf: (tok) => ({ 研究: 10, 魔法: 100, 大学: 60, 教室: 40, 先生: 5 }[tok.s] || 0)
+  });
+  assert.deepEqual([...probeSet].sort((a, b) => a - b), [1, 3, 4], 'P1·10 selectFuriganaProbes must deduplicate and pick top 3 by priority');
+  const pickedScene = pickNextSceneProbeParagraph(ch218, 0, new Set());
+  assert(pickedScene && pickedScene.text.length >= 10, 'P1·11 pickNextSceneProbeParagraph must find a readable paragraph');
+  const nextScene = pickNextSceneProbeParagraph(ch218, pickedScene.pIdx + 1, new Set([pickedScene.pIdx]));
+  assert(nextScene && nextScene.pIdx !== pickedScene.pIdx, 'P1·11 must advance past used paragraphs');
+  const nowProbe = new Date(2026, 5, 10);
+  const probeSummary = summarizeSceneProbes([
+    { day: '2026-6-9', score: 1, causes: ['Чтение кандзи'] },
+    { day: '2026-6-10', score: 2, causes: ['Чтение кандзи', 'Всё ясно'] }
+  ], nowProbe);
+  assert.deepEqual({ count: probeSummary.count, avgScore: probeSummary.avgScore, topCause: probeSummary.topCause, todayDone: probeSummary.todayDone },
+    { count: 2, avgScore: 1.5, topCause: 'Чтение кандзи', todayDone: 1 });
+  console.log('✓ v20 P1 (06-11) short checkpoint, delayed reviews, kana-first, novel-only source, furigana & scene probes verified.');
   let partsChecked = 0;
   const readings = {一件:'いっけん', 一歩:'いっぽ', 被告人:'ひこくにん', 王都:'おうと'};
   for (const meta of manifest.chapters) {
@@ -905,7 +1053,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v19') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v19 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v20') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v20 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
