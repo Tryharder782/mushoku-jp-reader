@@ -45,7 +45,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
-  checkReading, readingCue, studyCard, automaticReadingWarning, applyReadingReviews, lookupWordCard, mergeLookupWord,
+  checkReading, readingCue, spokenForm, studyCard, automaticReadingWarning, applyReadingReviews, lookupWordCard, mergeLookupWord,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck, readScopeFor
@@ -53,7 +53,7 @@ import {
 import {
   formatRuGloss,
   formatRuGlossHtml,
-  analyzeWordContext, occurrenceCounts, selectedSense,
+  analyzeWordContext, occurrenceCounts, selectedSense, lookupPosition, priorLookups, readingHelp,
   analyzeKanjiContext
 } from './context-helper.js';
 
@@ -82,15 +82,15 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const appVersion = 'v21.7';
+const appVersion = 'v21.8';
 // This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
 async function logStudyEvents(newEvents) {
   if (!Array.isArray(newEvents) || !newEvents.length) return;
-  try {
-    studyLog = await appendStudyEvents(newEvents);
-  } catch {}
+  // A second tap may arrive before IndexedDB completes the first write.
+  studyLog = studyLog.concat(newEvents).slice(-10000);
+  try { await appendStudyEvents(newEvents); } catch { console.warn('Не удалось сохранить событие чтения'); }
 }
 
 function canSpeakJa() {
@@ -139,7 +139,7 @@ function downloadAnalyticsJson() {
     viewed: settings.viewed || null,
     kanjiStates: [...kanjiStates.values()],
     wordStates: [...wordStates.values()],
-    studyLog
+    studyLog: studyLog.map(({localExample,localSense,...event})=>event)
   };
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
   const a = document.createElement('a');
@@ -1540,6 +1540,30 @@ function inspectSingleKanji(ch, { resetStack = false, lookup } = {}) {
   });
 }
 
+function readingHelpHtml(help,pos) {
+  if (!help) return '';
+  const {advice,previous,note,compare,familiar}=help;
+  let html=advice ? '<p class="reading-tip">'+esc(advice)+'</p>' : '';
+  if (previous) {
+    html+='<details class="reading-help" data-reading-help="previous"><summary>Где я это встречал?</summary>'+
+      '<div lang="ja">'+esc(previous.localExample)+'</div>'+
+      '<p>'+esc(previous.word)+'【'+esc(previous.reading)+'】'+(previous.localSense?' · '+esc(previous.localSense):'')+'</p>'+
+      (note?'<p>'+esc(note)+'</p>':'')+'</details>';
+  }
+  if (compare) {
+    const [label,rows]=compare;
+    html+='<details class="reading-help" data-reading-help="contrast"><summary>Чем отличается?</summary>'+
+      '<p class="muted-sm">'+esc(label)+(familiar?' · Ты отметил «Знаю» у '+esc(familiar):' · для сравнения')+'</p>';
+    for (const [key,detail] of rows) {
+      const [,word,reading]=key.split('|');
+      html+='<p><b lang="ja"'+(key===pos.wordKey?' class="help-target"':'')+'>'+esc(word)+'【'+esc(reading)+'】</b> '+esc(detail)+'</p>';
+    }
+    if (pos.localExample) html+='<div lang="ja">'+esc(pos.localExample)+'</div>';
+    html+='</details>';
+  }
+  return '<div data-reading-tips>'+html+'</div>';
+}
+
 async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   if (!fromHistory) inspectorStack = [];
   if (selectedTokenEl) selectedTokenEl.classList.remove('selected');
@@ -1576,6 +1600,15 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   const counts = occurrenceCounts(dict.novelHistory,tok,entry,currentChapter.id,pIdx,tIdx);
   const sceneSense = selectedSense(ctxAnalysis,entry);
   const warning = automaticReadingWarning(tok,dict);
+  const position = lookupPosition(currentChapter.id,pIdx,tIdx,para,entry);
+  const prior = priorLookups(studyLog,position);
+  const baseState=wordStates.get(baseWordKey(tok,entry));
+  const help=readingHelp(position,prior,{
+    counts,meaning:sceneSense,words:wordStates,status:wState?.status,
+    blocked:!!(warning || gl || idiom || tok.author || ['known','ignore'].includes(baseState?.status)),
+    daily:!!entry && spokenForm(entry,dispKanji,dispRead,dict)
+  });
+  const helpInfo={version:appVersion,chapterId:currentChapter.id,pIdx,tIdx,partIdx:currentPartIdx,wordKey:position.wordKey};
   const isRareWriting = entry && ((entry.rk && entry.rk.includes(0)) || (entry.rr && entry.rr.includes(0)));
 
   const pinnedMetaHtml = `
@@ -1646,6 +1679,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       : `<p class="muted-sm">Словарная статья не найдена в базовом словаре (возможно, имя собственное, звукоподражание или редкая форма).</p>`;
   }
 
+  meaningHtml+=readingHelpHtml(help,position);
   const historyKanjiFlat = [...(history.byKanji?.values() || [])].flat();
   const historyTotal = (history.exactWord?.length || 0) + historyKanjiFlat.length;
   if (historyTotal > 0) {
@@ -1798,6 +1832,12 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
       { id: 'history', label: historyTotal ? 'В ранобэ' : 'Контекст', count: historyTotal || assistantCount, html: contextHtml }
     ],
     onBind: (body) => {
+      const hints=[...body.querySelectorAll('[data-reading-help]')];
+      if (help && !fromHistory) logStudyEvents([makeStudyEvent({...helpInfo,kind:'help_offer',
+        helpOffered:[...(help.advice?['advice']:[]),...hints.map(h=>h.dataset.readingHelp)]})]);
+      for (const hint of hints) hint.ontoggle=()=>{
+        if (hint.open && hint.isConnected) logStudyEvents([makeStudyEvent({...helpInfo,kind:'help_open',helpType:hint.dataset.readingHelp})]);
+      };
       body.querySelectorAll('[data-word-st]').forEach((btn) => {
         btn.onclick = async () => {
           const nextSt = btn.dataset.wordSt;
@@ -1814,6 +1854,8 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
             jlpt: entry?.j || 0
           };
           const updated = await setWordState(wKey, nextSt, meta);
+          const tips=body.querySelector('[data-reading-tips]');
+          if (tips) tips.hidden=['known','ignore'].includes(nextSt);
           if (nextSt !== 'learning') $('#inspector-sheet [data-lookup-badge]')?.remove();
           if (updated) wordStates.set(wKey, updated);
           else wordStates.delete(wKey);
@@ -3463,6 +3505,8 @@ function saveReaderLookup(pIdx,tIdx,readingOnly=false) {
   const entry = tok.d ? dict.getEntry(tok.d) : null;
   const id = getWordKey(tok,entry);
   const previous = wordStates.get(id);
+  const baseCard=wordStates.get(baseWordKey(tok,entry));
+  if (!previous && ['known','ignore'].includes(baseCard?.status)) return null;
   const canAnchor=tok.reviewSense && !previous?.sentence && !previous?.customSense && !readingOnly;
   if (previous && !canAnchor && (!previous.readingOnly || readingOnly || previous.status !== 'learning')) return previous;
   const candidate = lookupWordCard({id,tok,entry,glossary:dict.getGlossary(tok.g || tok.s),
@@ -3519,13 +3563,19 @@ function noteLookup(span, { kindOverride = 'lookup' } = {}) {
     span.dataset.wKey = card.id;
     span.classList.toggle('is-learning',card.status === 'learning');
   }
+  const pIdx=Number(span.dataset.pIdx), tIdx=Number(span.dataset.tIdx);
+  const pos=lookupPosition(currentChapter.id,pIdx,tIdx,currentChapter.paragraphs[pIdx],entry);
+  const {samePlace,places}=priorLookups(studyLog,pos);
+  if (hasKanji(tok.s) || card) {
+    logStudyEvents([makeStudyEvent({...pos,kind:kindOverride,version:appVersion,partIdx:currentPartIdx,
+      kanji:extractKanjiChars(tok.s)[0] || '',skill:kindOverride==='probe_reveal'?'reading':'meaning',
+      samePlace,places:pos.wordKey?places:undefined})]);
+  }
   if (!hasKanji(tok.s) && !card) return;
   const surface = tok.b || tok.s;
   rememberExposure(tok);
-  if (!hasKanji(tok.s) || span.querySelector('rt') || !tok.r || tok.uncertain) {
+  if (samePlace || !hasKanji(tok.s) || span.querySelector('rt') || !tok.r || tok.uncertain) {
     saveSettings(settings);
-    if (card) logStudyEvents([makeStudyEvent({kind:kindOverride,chapterId:currentChapter.id,partIdx:currentPartIdx,
-      word:tok.s,reading:tok.r || '',skill:'meaning'})]);
     return;
   }
   const hints = settings.hints ||= {};
@@ -3535,15 +3585,6 @@ function noteLookup(span, { kindOverride = 'lookup' } = {}) {
   if (!activeQuiz && !quickMarkMode && !getDraft('part')) renderPartCheckpoint();
   record(settings,'hints',false);
   saveSettings(settings);
-  logStudyEvents([makeStudyEvent({
-    kind: kindOverride,
-    chapterId: currentChapter?.id || '',
-    partIdx: currentPartIdx,
-    word: tok.s,
-    reading: tok.r || entry?.r || '',
-    kanji: extractKanjiChars(tok.s)[0] || '',
-    skill: kindOverride === 'probe_reveal' ? 'reading' : 'lookup'
-  })]);
 }
 
 function syncSupport() {

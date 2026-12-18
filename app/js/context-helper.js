@@ -1,5 +1,92 @@
 import { alignWordReading, katakanaToHiragana } from './jp-analyzer.js';
 
+// Reading hints are editorial contrasts, never answers or grading rules.
+// Keys include the dictionary article so a homograph cannot borrow a group.
+export const readingContrasts = [
+  ['Движение', [
+    ['1578850|行く|いく','идти или ехать. Обычное слово для поездки.'],
+    ['1604800|向かう|むかう','направляться. Важно, куда держат путь.'],
+    ['1498190|赴く|おもむく','отправляться к месту назначения. Звучит официальнее, чем 行く.']
+  ]],
+  ['Возвращение', [
+    ['1221270|帰る|かえる','возвращаться домой или туда, откуда пришёл.'],
+    ['1535880|戻る|もどる','вернуться к прежнему месту или состоянию. Можно вернуться и к теме разговора.']
+  ]],
+  ['Зрение', [
+    ['1259290|見る|みる','смотреть на что-то. Предмет обычно отмечен частицей を.'],
+    ['1259140|見える|みえる','что-то видно. То, что попадает в поле зрения, часто отмечено частицей が.']
+  ]],
+  ['Мысли', [
+    ['1589350|思う|おもう','думать в смысле «мне кажется». Так передают мнение или ощущение.'],
+    ['1281020|考える|かんがえる','обдумывать. Акцент на том, как человек ищет решение.']
+  ]],
+  ['Речь', [
+    ['1587040|言う|いう','сказать. В центре внимания сами слова.'],
+    ['1562350|話す|はなす','говорить, беседовать. Важен разговор или рассказ.'],
+    ['1441870|伝える|つたえる','передать сообщение. Важно, кому передают информацию.']
+  ]]
+];
+
+export const frequentInNovel = 15; // Top decile of indexed groups with kanji, v21.7.
+const stop = /[。！？!?「」『』\n]/u;
+export function lookupPosition(chapterId,pIdx,tIdx,para,entry) {
+  const tok=para.t[tIdx];
+  const key=occurrenceKey(tok,entry);
+  const left=para.t.slice(0,tIdx).map(t=>t.s).join('');
+  const prefix=left.split(stop).at(-1);
+  const suffix=para.t.slice(tIdx+1).map(t=>t.s).join('').split(stop)[0];
+  const clip=(prefix.length>18?'…':'')+prefix.slice(-18)+tok.s+suffix.slice(0,18)+(suffix.length>18?'…':'');
+  return {chapterId,pIdx,tIdx,wordKey:key,word:tok.s,reading:tok.uncertain?'':tok.r || (!tok.b && entry?.r) || '',
+    sentenceStart:left.length-prefix.length,
+    // Local-only, excluded from analytics exports. Do not copy imported books.
+    ...(key && /^mt-\d+$/.test(chapterId) ? {localExample:clip,localSense:tok.reviewSense || ''} : {})};
+}
+
+export function priorLookups(log,pos) {
+  let samePlace=false, previous=null;
+  const seen=new Set();
+  if (pos.wordKey) for (let i=log.length-1;i>=0;i--) {
+    const e=log[i];
+    if (!['lookup','probe_reveal'].includes(e.kind) || e.wordKey!==pos.wordKey ||
+        !e.chapterId || !Number.isInteger(e.pIdx) || !Number.isInteger(e.tIdx)) continue;
+    const here=e.chapterId===pos.chapterId && e.pIdx===pos.pIdx;
+    if (here && e.tIdx===pos.tIdx) { samePlace=true; continue; }
+    seen.add(JSON.stringify([e.chapterId,e.pIdx,e.tIdx]));
+    if (here && e.sentenceStart===pos.sentenceStart) continue;
+    if (!previous && e.localExample && e.localExample!==pos.localExample) previous=e;
+  }
+  return {samePlace,previous,places:seen.size+1};
+}
+
+export function readingHelp(pos,prior,{counts,daily,meaning,status,words,blocked=false}={}) {
+  if (blocked || !pos.wordKey || !/\p{Script=Han}/u.test(pos.word) ||
+      ['known','ignore'].includes(status)) return null;
+  const group=readingContrasts.find(([,rows])=>rows.some(([k])=>k===pos.wordKey));
+  const figurative=pos.wordKey==='1498190|赴く|おもむく' && pos.localSense==='куда влечёт любопытство';
+  // The contrasts describe common uses. Keep them out of non-motion and
+  // figurative contexts where they are especially easy to misread.
+  const [,base]=pos.wordKey.split('|');
+  const prefix=pos.localExample?.split(pos.word)[0] || '';
+  const unrelated=(base==='行く' && /[てで]$/.test(prefix)) ||
+    (base==='見る' && /[てで]$/.test(prefix)) ||
+    (base==='見える' && /(?:ように|そうに|く)$/.test(prefix));
+  const compare=figurative || unrelated || !pos.localExample ? null : group;
+  const familiar=compare?.[1].find(([k])=>{
+    const [id,base,reading]=k.split('|');
+    const card=words?.get(id);
+    return k!==pos.wordKey && card?.status==='known' && card.surface===base && card.reading===reading;
+  })?.[0].split('|')[1];
+  const advice=daily && meaning ? 'Пригодится в разговоре. Запомни чтение и смысл в этой фразе.'
+    : counts?.total>=frequentInNovel ? 'Запомни чтение — это слово часто встречается в книге.' : '';
+  const previous=prior.previous;
+  const different=!!(previous?.localSense && pos.localSense && previous.localSense!==pos.localSense);
+  const shifted=different && pos.wordKey==='1498190|赴く|おもむく' &&
+    [previous.localSense,pos.localSense].includes('куда влечёт любопытство');
+  const note=shifted ? 'В одном случае человек куда-то идёт, в другом его влечёт любопытство.'
+    : different ? 'Сравни перевод в двух фразах.' : '';
+  return advice || previous || compare ? {advice,previous,note,compare,familiar} : null;
+}
+
 // The position index counts uses, independent of the small sample of quotations.
 export function occurrenceKey(tok,entry) {
   if (!entry?.id || tok.p || tok.uncertain || !tok.s) return '';

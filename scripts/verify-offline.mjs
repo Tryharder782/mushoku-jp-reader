@@ -30,7 +30,7 @@ const fetch=async req=>{
   const pathname=new URL(url(req)).pathname;
   return new Response(fs.readFileSync('dist'+(pathname==='/'?'/index.html':pathname)));
 };
-const old=await caches.open('mt-jp-reader-v21.6');
+const old=await caches.open('mt-jp-reader-v21.7');
 await old.put('./data/chapters/mt-218.json',new Response('saved chapter'));
 await old.put('./data/novel-history.json.gz',new Response('outdated'));
 vm.runInNewContext(fs.readFileSync('dist/sw.js','utf8'),{self,caches,fetch,URL,
@@ -40,7 +40,7 @@ for (const step of ['install','activate']) {
   handlers[step]({waitUntil:p=>{work=p}});
   await work;
 }
-assert(!stores.has('mt-jp-reader-v21.6'));
+assert(!stores.has('mt-jp-reader-v21.7'));
 async function request(file) {
   let promise;
   handlers.fetch({request:new Request(url(file)),respondWith:p=>{promise=p}});

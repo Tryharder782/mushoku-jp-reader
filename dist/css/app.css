@@ -1548,6 +1548,13 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   margin-top: 8px;
   font-size: 13px;
 }
+.reading-tip { font-size:14px; margin:10px 0; line-height:1.45; }
+.reading-help { border-top:1px solid var(--border); font-size:14px; line-height:1.5; }
+.reading-help summary { padding:12px 0; color:var(--accent); cursor:pointer; font-weight:600; }
+.reading-help p { margin:0 0 10px; }
+.reading-help [lang="ja"] { font-size:16px; overflow-wrap:anywhere; }
+.reading-help div[lang="ja"] { padding:9px; margin-bottom:10px; background:var(--surface-2); border-radius:8px; }
+.help-target { color:var(--accent); }
 .grammar-mini {
   margin: 8px 0;
   padding: 8px 10px;

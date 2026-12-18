@@ -294,11 +294,20 @@ export async function getStudyLog() {
 
 export async function appendStudyEvents(newEvents = [], maxItems = 10000) {
   if (!Array.isArray(newEvents) || !newEvents.length) return getStudyLog();
-  const prev = await getStudyLog();
-  const combined = [...prev, ...newEvents];
-  const trimmed = combined.length > maxItems ? combined.slice(combined.length - maxItems) : combined;
-  await txPut('kv', trimmed, 'studyLog');
-  return trimmed;
+  // Keep fast successive taps in one ordered read-modify-write per event batch.
+  const db=await openDb();
+  return new Promise((resolve,reject)=>{
+    const tx=db.transaction('kv','readwrite');
+    const store=tx.objectStore('kv');
+    const req=store.get('studyLog');
+    let list;
+    req.onsuccess=()=>{
+      list=(Array.isArray(req.result)?req.result:[]).concat(newEvents).slice(-maxItems);
+      store.put(list,'studyLog');
+    };
+    tx.oncomplete=()=>resolve(list);
+    tx.onabort=()=>reject(tx.error);
+  });
 }
 
 export async function clearStudyLog() {

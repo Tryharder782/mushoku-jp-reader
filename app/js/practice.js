@@ -893,7 +893,8 @@ export function makeStudyEvent(fields = {}, now = Date.now()) {
   const ev = { ts, day, kind: fields.kind || 'unknown' };
   const keys = [
     'chapterId', 'partIdx', 'mode', 'word', 'reading', 'kanji', 'skill',
-    'version', 'quizId', 'adaptiveLoad', 'partChars', 'merged', 'reviewCeiling', 'reviewLimit',
+    'wordKey','pIdx','tIdx','sentenceStart','samePlace','places','localExample','localSense',
+    'helpType','helpOffered','version', 'quizId', 'adaptiveLoad', 'partChars', 'merged', 'reviewCeiling', 'reviewLimit',
     'reviewCount', 'mainCount', 'retryCount', 'partStart', 'partEnd', 'quizSource', 'durationMs',
     'sourceOrigin', 'firstExposure', 'isReturn', 'isRetry', 'assisted', 'disputed', 'result', 'score', 'causes'
   ];

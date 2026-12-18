@@ -1138,6 +1138,69 @@ async function main() {
       assert(studyEvidence(word,r,store)?.row,word+' '+r);
     console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
   }
+  // v21.8 — position-aware lookups, not inferred failures.
+  {
+    const {readingHelp,lookupPosition,priorLookups,readingContrasts,frequentInNovel}=await import('../app/js/context-helper.js');
+    const pos=(chapterId,pIdx,word)=>{
+      const c=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters',chapterId+'.json'),'utf8'));
+      const para=c.paragraphs[pIdx], tIdx=para.t.findIndex(t=>t.s===word);
+      assert(tIdx>=0);
+      return lookupPosition(chapterId,pIdx,tIdx,para,store.getEntry(para.t[tIdx].d));
+    };
+    const a=pos('mt-218',258,'赴く'), b=pos('mt-218',424,'赴き');
+    const c=pos('mt-219',1,'赴く'), f=pos('mt-235',156,'赴く');
+    assert.equal(a.wordKey,b.wordKey);
+    assert.equal(b.reading,'おもむき');
+    assert.equal(frequentInNovel,15);
+    const log=[makeStudyEvent({kind:'lookup',word:'赴く',wordKey:c.wordKey,chapterId:'mt-218'})];
+    assert.deepEqual(priorLookups(log,a),{previous:null,samePlace:false,places:1});
+    for (const kind of ['probe_reveal','lookup','lookup']) {
+      const {samePlace,places}=priorLookups(log,a);
+      log.push(makeStudyEvent({...a,kind,samePlace,places}));
+    }
+    assert.deepEqual(log.slice(1).map(e=>[e.samePlace,e.places]),[[false,1],[true,1],[true,1]]);
+    assert.equal(priorLookups(log,a).previous,null);
+    assert.equal(priorLookups(log,{...a,tIdx:99,localExample:'other'}).previous,null);
+    const second=priorLookups(log,b);
+    assert.equal(second.places,2);
+    assert.equal(second.previous.localExample,a.localExample);
+    log.push(makeStudyEvent({...b,kind:'lookup'}));
+    const help=readingHelp(c,priorLookups(log,c),{counts:{total:17}});
+    assert.match(help.advice,/чтение/);
+    assert.equal(help.previous.word,'赴き');
+    assert.deepEqual(help.compare[1].map(([k])=>k.split('|')[1]),['行く','向かう','赴く']);
+    assert(!help.familiar);
+    const words=new Map([['1578850',{status:'known',surface:'行く',reading:'いく'}]]);
+    assert.equal(readingHelp(c,second,{words}).familiar,'行く');
+    const shift=readingHelp(f,priorLookups(log,f),{});
+    assert(!shift.compare);
+    assert.match(shift.note,/любопытство/);
+    for (const status of ['known','ignore']) assert.equal(readingHelp(c,second,{status}),null);
+    assert.equal(readingHelp(c,second,{blocked:true}),null);
+    const other={...a,wordKey:'test|家|いえ',word:'家'};
+    assert.equal(readingHelp(other,{}, {counts:{total:14}}),null);
+    assert(readingHelp(other,{}, {counts:{total:15}}).advice);
+    assert.match(readingHelp(other,{}, {daily:true,meaning:'дом'}).advice,/смысл/);
+    assert.equal(readingHelp(other,{}, {daily:true}),null);
+    const keys=readingContrasts.flatMap(([,items])=>items.map(([k])=>k));
+    assert.equal(new Set(keys).size,12);
+    const index=readGzipJson(path.join(DIST,'data/word-positions.json.gz'));
+    assert(keys.every(key=>index[key]?.length));
+    const hanGroups=Object.entries(index).filter(([key])=>/\p{Script=Han}/u.test(key.split('|')[1]));
+    const frequent=hanGroups.filter(([,positions])=>positions.length>=frequentInNovel);
+    const {automaticReadingWarning}=await import('../app/js/study-engine.js');
+    let coverage=0;
+    const chapters=manifest.chapters.map(c=>JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters',c.id+'.json'),'utf8')));
+    for (const key of keys) for (const [ci,p,t] of index[key]) {
+      const chapter=chapters[ci], para=chapter.paragraphs[p], tok=para.t[t], entry=store.getEntry(tok.d);
+      const blocked=tok.author || tok.idm!==undefined || store.getGlossary(tok.g || tok.s) || automaticReadingWarning(tok,store);
+      if (readingHelp(lookupPosition(chapter.id,p,t,para,entry),{},{blocked})?.compare) coverage++;
+    }
+    assert(coverage>0);
+    console.log('  Contrast candidates:',coverage,'frequent groups:',frequent.length,'of',hanGroups.length);
+    console.log('✓ v21.8 repeated taps, prior examples, contrasts, recommendations and overrides');
+  }
+
   // v21.7 — compare every indexed position against an independent scan.
   {
     const {occurrenceCounts,selectedSense}=await import('../app/js/context-helper.js');
@@ -1487,7 +1550,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.7') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.7 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.8') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.8 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
