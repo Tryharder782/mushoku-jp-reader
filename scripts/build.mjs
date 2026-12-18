@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import kuromoji from 'kuromoji';
 import { sceneEntries, makeSceneReviewer } from './scene-reviews.mjs';
-import { reviewedReading, analyzeWordContext, formatRuGloss } from '../app/js/context-helper.js';
+import { reviewedReading, analyzeWordContext, formatRuGloss, occurrenceKey } from '../app/js/context-helper.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
   KANJI_RE,
@@ -544,6 +544,9 @@ async function main() {
       pos: simplifiedPos,
       reg
     };
+    if (primaryMisc.includes('form')) entry.style='Формальное';
+    else if (primaryMisc.includes('lit')) entry.style='Литературное';
+    else if (primaryMisc.includes('poet')) entry.style='Поэтическое';
     if (kanaForms.length > 1) entry.ra = kanaForms.slice(1, 3);
     if (rareKanjiIdx.length) entry.rk = rareKanjiIdx;
     if (rareKanaIdx.length) entry.rr = rareKanaIdx;
@@ -1670,6 +1673,7 @@ async function main() {
   const reviewed = [];
   const studyPairs = new Map();
   const histWords = {};
+  const positions = Object.create(null);
   const histKanji = {};
   const histWordSeenCh = new Map();
   const histKanjiSeenWords = new Map();
@@ -1680,9 +1684,11 @@ async function main() {
     for (let pIdx = 0; pIdx < chBuilt.paragraphs.length; pIdx++) {
       const pText = ch.paragraphs[pIdx]?.text || '';
       const toks = chBuilt.paragraphs[pIdx].t || [];
-      for (const tok of toks) {
+      for (const [tIdx,tok] of toks.entries()) {
         if (tok.p) continue;
         const entry = dictById.get(tok.d);
+        const group=occurrenceKey(tok,entry);
+        if (group) (positions[group] ||= []).push([chIdx,pIdx,tIdx]);
         const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
         if (!tok.uncertain && tok.reviewSense) {
             const at = toks.indexOf(tok);
@@ -1693,7 +1699,7 @@ async function main() {
           const key = tok.s + '|' + reading;
           if (!studyPairs.has(key)) {
             const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
-            const sense = ctx.contextGlosses[0] || '';
+            const sense = ctx.contextGlosses.length===1 ? ctx.contextGlosses[0] : '';
             const at = toks.indexOf(tok);
             const phrase = tok.s.length === 1 || sense || tok.rs?.includes('пассив') ? toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('') : '';
             studyPairs.set(key,[tok.s,reading,tok.d || '',chIdx,pIdx,formatRuGloss(sense),phrase]);
@@ -1745,6 +1751,7 @@ async function main() {
     words: histWords,
     kanji: histKanji
   };
+  writeGzipJson(path.join(DATA_OUT,'word-positions.json.gz'),positions);
   const histStats = writeGzipJson(path.join(DATA_OUT, 'novel-history.json.gz'), novelHistory);
   console.log(`✓ novel-history.json.gz: ${Object.keys(histWords).length} words, ${Object.keys(histKanji).length} kanji, ${snippets.length} snippets (${histStats.rawKB} KB raw → ${histStats.gzKB} KB gz)`);
 

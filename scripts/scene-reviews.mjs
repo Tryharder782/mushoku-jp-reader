@@ -43,6 +43,12 @@ function context(t,prev,next,ep,p) {
       return {r:'け',d:'1191750',ru:'семья, род'};
     if (prev==='一度' || prev==='かい') return {r:'いえ',d:'1191730',ru:'дом'};
   }
+  // Reviewed uses in mt-218…249 only. Keep the two non-literal contexts separate.
+  if (t.d==='1498190' && (t.b || t.s)==='赴く' && ep>=218 && ep<=249) {
+    if (ep===219 && p===1) return {ru:'отправляться (здесь — в командировку)'};
+    if (ep===235 && p===156) return {ru:'куда влечёт любопытство'};
+    if (['に','と'].includes(prev) || (ep===233 && p===387)) return {ru:'направляться, отправляться'};
+  }
   if (t.s==='大幅' && ['短縮','に'].includes(next)) return {ru:'значительно, существенно'};
   if (t.s==='経験者') return {ru:'человек, который сам через это прошёл'};
   if (t.s==='にぎにぎしている' && prev==='を')

@@ -884,7 +884,7 @@ async function main() {
   const glassesAgain = assess(result.updated,{...whole,isCorrect:true},6);
   assert.equal(glassesAgain.status,'learning');
   assert.equal(Object.values(glassesAgain.wordSkills)[0].hits,2);
-  assert.equal(studyEvidence('選手','せんしゅ',store)?.gloss,'лучший игрок');
+  assert.equal(studyEvidence('選手','せんしゅ',store)?.gloss,'','No first-sense guess for ambiguous external words');
   {
     const mockEntry = {id:'mock-1',k:['仮語'],r:'かご',ru:['(спорт.)'],reg:'daily',c:1,spokenCandidate:1,j:3};
     const mockDict = {entries:[mockEntry],kanjiMap:store.kanjiMap,bySurface:new Map([['仮語',[mockEntry]]]),
@@ -1138,6 +1138,79 @@ async function main() {
       assert(studyEvidence(word,r,store)?.row,word+' '+r);
     console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
   }
+  // v21.7 — compare every indexed position against an independent scan.
+  {
+    const {occurrenceCounts,selectedSense}=await import('../app/js/context-helper.js');
+    const {lookupWordCard}=await import('../app/js/study-engine.js');
+    const positions=readGzipJson(path.join(DIST,'data/word-positions.json.gz'));
+    const history={...novelHistory,positions};
+    const seen=new Map();
+    const uses=[];
+    for (const [ci,c] of manifest.chapters.entries()) {
+      const chapter=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters',c.id+'.json'),'utf8'));
+      for (const [pIdx,para] of chapter.paragraphs.entries()) for (const [tIdx,tok] of para.t.entries()) {
+        const entry=store.getEntry(tok.d);
+        if (tok.p || tok.uncertain || !entry || !tok.s || (tok.b && !tok.r)) continue;
+        const r=katakanaToHiragana((tok.b ? entry.r : tok.r || entry.r) || '');
+        if (!/^[ぁ-ゖー]+$/.test(r)) continue;
+        const key=[tok.d,tok.b || tok.s,r].join('|');
+        const n=seen.get(key) || 0;
+        assert.deepEqual(positions[key]?.[n],[ci,pIdx,tIdx],key);
+        seen.set(key,n+1);
+        if (tok.d==='1498190') {
+          const stats=occurrenceCounts(history,tok,entry,c.id,pIdx,tIdx);
+          assert.deepEqual(stats,{earlier:uses.length,total:17,chapters:32});
+          assert.equal(occurrenceCounts(history,tok,entry,'imported',0,0),null);
+          assert.equal(occurrenceCounts(history,{...tok,uncertain:true},entry,c.id,pIdx,tIdx),null);
+          const card=lookupWordCard({tok,entry,para,pIdx,tIdx,chapterId:c.id,id:tok.d},store);
+          assert.equal(card.reading,tok.r);
+          assert.equal(studyCard(card,store).ru,card.ru);
+          assert(card.ru,JSON.stringify([ci,pIdx,tok]));
+          uses.push(card);
+        }
+      }
+    }
+    assert.equal(seen.size,Object.keys(positions).length);
+    for (const [key,n] of seen) assert.equal(positions[key].length,n,key);
+    assert.equal(uses.length,17);
+    const example=ch218.paragraphs[168];
+    const token=example.t[5];
+    assert.equal(token.s,'出会い');
+    const unresolved=lookupWordCard({id:token.d,tok:token,para:example,pIdx:168,tIdx:5,
+      chapterId:ch218.id,entry:store.getEntry(token.d)},store);
+    assert.equal(unresolved.ru,'');
+    assert.deepEqual(wordQueue([studyCard(unresolved,store)]).map(t=>t.skill),['reading']);
+    const oldSingle={id:'1155980',surface:'囲んでいる',reading:'かこんでいる',
+      sentence:'テーブルを囲んでいる。',fromLookup:true,sceneSense:''};
+    assert.match(studyCard(oldSingle,store).ru,/окружать/);
+    assert.equal(uses[1].reading,'おもむき');
+    assert.match(uses[2].ru,/командировку/);
+    assert.match(uses[10].ru,/любопытство/);
+    const legacy={surface:'赴く',reading:'おもむく',ru:'(разг.)',skills:{reading:{reps:3}}};
+    assert.equal(studyCard(legacy,store).ru,'');
+    assert.equal(studyCard({...legacy,customSense:true,ru:'свой'},store).ru,'свой');
+    const {mergeLookupWord}=await import('../app/js/study-engine.js');
+    const old={...legacy,id:uses[2].id,status:'learning'};
+    const repaired=mergeLookupWord(old,uses[2]);
+    assert.equal(repaired.sentence,uses[2].sentence);
+    assert.equal(repaired.skills.reading.reps,3);
+    assert.equal(mergeLookupWord(repaired,uses[2]),repaired);
+    for (const change of [{customSense:true},{status:'known'},{status:'ignore'},{sentence:'赴く'}]) {
+      const locked={...old,...change};
+      assert.equal(mergeLookupWord(locked,uses[2]),locked);
+    }
+    assert.equal(legacy.skills.reading.reps,3);
+    assert.equal(selectedSense(null,{ru:['(разг.)']}),'');
+    assert.equal(selectedSense(null,{ru:['первый','второй']}),'');
+    const e={id:'test',r:'ほう'}, t={s:'方',r:'ほう'};
+    const mock={chapters:[{id:'a'}],positions:{'test|方|ほう':[[0,0,0],[0,0,2]]}};
+    assert.equal(occurrenceCounts(mock,t,e,'a',0,2).earlier,1);
+    assert.equal(occurrenceCounts(mock,{...t,r:'かた'},e,'a',0,2),null);
+    assert.equal(occurrenceCounts(mock,t,{...e,id:'other'},'a',0,2),null);
+    assert.equal(occurrenceCounts({},t,e,'a',0,2),null);
+    console.log('✓ v21.7 positions, contextual answers and legacy safety',seen.size);
+  }
+
   // v21.6 — the ceiling applies to both modes but never changes independent SRS.
   {
     assert.equal(DEFAULT_SETTINGS.adaptiveLoad,true);
@@ -1414,7 +1487,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.6') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.6 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.7') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.7 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

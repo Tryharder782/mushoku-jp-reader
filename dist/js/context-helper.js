@@ -1,5 +1,34 @@
 import { alignWordReading, katakanaToHiragana } from './jp-analyzer.js';
 
+// The position index counts uses, independent of the small sample of quotations.
+export function occurrenceKey(tok,entry) {
+  if (!entry?.id || tok.p || tok.uncertain || !tok.s) return '';
+  const base=tok.b || tok.s;
+  const reading=katakanaToHiragana((tok.b ? entry.r : tok.r || entry.r) || '');
+  if (!reading || (tok.b && !tok.r) || !/^[ぁ-ゖー]+$/.test(reading)) return '';
+  return [entry.id,base,reading].join('|');
+}
+
+export function occurrenceCounts(history,tok,entry,chapterId,p,t) {
+  const key=occurrenceKey(tok,entry);
+  const rows=key && history?.positions?.[key];
+  if (!rows?.length) return null;
+  const chapter=history.chapters.findIndex(c=>c.id===chapterId);
+  if (chapterId && chapter<0) return null;
+  const earlier=chapter<0 ? undefined : rows.filter(([c,i,j])=>
+    c<chapter || (c===chapter && (i<p || (i===p && j<t)))).length;
+  return {earlier,total:rows.length,chapters:history.chapters.length};
+}
+
+// A list narrowed by grammar is still ambiguous when several options remain.
+export function selectedSense(ctx,entry) {
+  const choices=ctx?.contextGlosses?.length ? ctx.contextGlosses : entry?.ru;
+  if (choices?.length!==1) return '';
+  const text=formatRuGloss(choices[0]).replace(/премьер\[-министр\]/gi,'премьер-министр');
+  if (!/[а-яё]/i.test(text.replace(/\([^()]*\)/g,'')) || /см\.|\s[2-9]\)/i.test(text)) return '';
+  return text;
+}
+
 /**
  * Converts Warodai markup like "{～の} целый. весь; общий" into clean Russian prose.
  */
@@ -257,12 +286,12 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
 
   const left = (para?.t || []).slice(0, tIdx).map(t => t.s).join('');
   let local = tok?.reviewSense || glossary?.meaning_ru;
-  if (tok?.s === '前' && (tok.r === 'まえ' || entry?.r === 'まえ')) {
+  if (!local && tok?.s === '前' && (tok.r === 'まえ' || entry?.r === 'まえ')) {
     if (/(?:年|月|日|時間|分|秒|週間|週)(?:ほど|くらい|ぐらい)?$/.test(left)) local = 'назад, тому назад';
     else if (left.endsWith('の')) local = 'перед, в присутствии';
     else if (immNext?.s === 'に' && /[うくぐすつぬぶむる]$/.test(left)) local = 'до того как…';
   }
-  if (tok?.s === '目' && /[0-9０-９一二三四五六七八九十百]+(?:枚|回|度|人|日|年|週|冊|番|本|個|時間)$/.test(left))
+  if (!local && tok?.s === '目' && /[0-9０-９一二三四五六七八九十百]+(?:枚|回|度|人|日|年|週|冊|番|本|個|時間)$/.test(left))
     local = 'порядковый суффикс (который по счёту)';
   if (local) {
     contextLabel = tok.reviewSense ? 'по контексту' : glossary ? 'термин мира романа' : 'предполагаемый смысл';

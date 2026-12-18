@@ -1,5 +1,5 @@
 import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading, normalizeHiraganaAnswer } from './jp-analyzer.js';
-import { formatRuGloss, analyzeWordContext } from './context-helper.js';
+import { formatRuGloss, analyzeWordContext, selectedSense } from './context-helper.js';
 
 const SCENE_DIVIDER_RE = /^[\s\u3000―—─\-=＝*＊・◆◇■□●○※]+$/;
 const STEP_INTERVALS = [1, 4, 10, 20, 40, 80, 140, 240];
@@ -395,9 +395,9 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
 
       const isDaily = entry ? (entry.reg === 'daily' || entry.reg === 'colloquial' || entry.reg === 'business') : false;
       const tIdx = toks.indexOf(tok);
-      const sceneSense = analyzeWordContext({tok,entry,para:paragraphs[pIdx],tIdx}).contextGlosses[0];
+      const sceneSense = selectedSense(analyzeWordContext({tok,entry,para:paragraphs[pIdx],tIdx}),entry);
       const phrase = toks.slice(Math.max(0,tIdx-3),tIdx+4).map(x=>x.s).join('');
-      const wordMeaning = entry?.ru?.[0] ? formatRuGloss(entry.ru[0]).split(/[;]/)[0].trim().slice(0, 72) : '';
+      const wordMeaning = briefSense(sceneSense);
 
       for (const ch of extractKanjiChars(wordForm)) {
         let rec = occMap.get(ch);
@@ -622,8 +622,7 @@ export function studyEvidence(word,reading,dict) {
   const everyday = getDictEntriesByWord(word,dict).find(e => spokenForm(e,word,r,dict));
   if (!row && !everyday) return null;
   const e = (row?.id && dict.getEntry(row.id)) || everyday;
-  const gloss = row?.sense ? briefSense(row.sense) : (e && (e===everyday || e.ru?.length===1 || String(e.id).startsWith('ov-'))
-    ? briefSense(e.ru?.[0]) : '');
+  const gloss = row?.sense ? briefSense(row.sense) : briefSense(selectedSense(null,e));
   return {row,gloss,common:!!everyday};
 }
 
@@ -699,7 +698,7 @@ export function studyCard(card,dict) {
   const evidence = studyEvidence(card.surface,card.reading,dict);
   if (!evidence) return null;
   const anchored = card.sentence?.includes(card.original || card.surface) && evidence.row;
-  if (anchored && card.customSense) return card;
+  if (card.customSense) return card;
   if (anchored && card.sceneSense) return {...card,ru:briefSense(card.sceneSense)};
   if (anchored && ['前','目'].includes(card.surface) && card.sentence.split(card.surface).length === 2) {
     const [left,right] = card.sentence.split(card.surface);
@@ -707,8 +706,15 @@ export function studyCard(card,dict) {
     const ctx = analyzeWordContext({tok,para:{t:[{s:left},tok,{s:right[0] || ''}]},tIdx:1});
     return {...card,ru:briefSense(ctx.contextGlosses[0])};
   }
+  // A saved lookup with no resolved meaning must not inherit another lemma's gloss.
+  const originalEntry = dict.getEntry?.(card.id);
+  if (card.fromLookup || (originalEntry && (!anchored || (evidence.row?.id && card.id!==evidence.row.id)))) {
+    // Legacy lookups predate sceneSense. Retain an unambiguous dictionary
+    // answer from their own entry, never one taken from a different occurrence.
+    return {...card,ru:briefSense(selectedSense(null,originalEntry))};
+  }
   // A first-occurrence gloss belongs only to its own sentence.
-  if (anchored && evidence.row.sense && !card.sentence.includes(evidence.row.phrase || card.surface))
+  if (evidence.row?.sense && (!anchored || !evidence.row.phrase || !card.sentence.includes(evidence.row.phrase)))
     return {...card,ru:''};
   return {...card,ru:evidence.gloss,sentence:card.sentence || evidence.row?.phrase || ''};
 }
@@ -725,12 +731,11 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   // Do not infer an inflected pronunciation from a dictionary headword.
   const reading = tok.uncertain ? '' : (tok.r || (!tok.b && (glossary?.reading || entry?.r)) || '');
   const sentence = para.t.map(t=>t.s).join('');
-  const {contextGlosses} = analyzeWordContext({tok,entry,glossary,para,tIdx});
-  const sceneSense = contextGlosses.length===1 ? contextGlosses[0] : '';
+  const sceneSense = selectedSense(analyzeWordContext({tok,entry,glossary,para,tIdx}),entry);
   const card = {
     id, status:'learning', surface, original:surface, reading, sentence, chapterId, pIdx,
     sceneSense, reg:entry?.reg || (glossary ? 'fantasy' : 'daily'), jlpt:entry?.j || 0,
-    fromLookup:true, readingOnly, skills:{}, updatedAt:now
+    fromLookup:true, reviewed:!!tok.reviewSense, readingOnly, skills:{}, updatedAt:now
   };
   // Save uncertain forms for inspection, but don't bypass the normal study filter.
   if (hasHan) {
@@ -746,6 +751,14 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
 export function mergeLookupWord(previous, candidate) {
   if (!candidate) return previous;
   if (!previous) return candidate;
+  // An old dictionary-only card may contain just a label. Attach the first
+  // reviewed example on an explicit lookup, preserving grades and user edits.
+  if (previous.status==='learning' && !previous.customSense && !previous.sentence &&
+      !candidate.readingOnly && candidate.reviewed && candidate.ru &&
+      previous.surface===candidate.surface && previous.reading===candidate.reading &&
+      !briefSense(previous.ru)) {
+    return {...previous,...candidate,skills:previous.skills || {}};
+  }
   if (previous.status !== 'learning' || !previous.fromLookup || !previous.readingOnly ||
       candidate.readingOnly || previous.surface !== candidate.surface || previous.reading !== candidate.reading) return previous;
   return {...previous,readingOnly:false,updatedAt:candidate.updatedAt};
@@ -776,12 +789,22 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
     if (!(standalone && scope) && !(chapter < currentChIdx || (chapter === currentChIdx && p < maxPara))) return false;
     return !scope || !!scope.get(chapters[chapter]?.id)?.has(p);
   };
+  const retryGloss = (o,ev) => {
+    if (o.senseVersion===1) return briefSense(o.gloss);
+    if (o.phrase && !o.transfer) {
+      const hit=dict.novelHistory?.reviewed?.find(r=>r.word===o.word && r.reading===o.wordReading &&
+        r.phrase===o.phrase && (!o.partSource || (o.partSource.chapter===r.chapter && o.partSource.p===r.p)));
+      if (hit) return briefSense(hit.gloss);
+    }
+    if (ev.row?.sense && (!o.phrase || o.phrase!==ev.row.phrase)) return '';
+    return ev.gloss===briefSense(o.gloss) ? ev.gloss : '';
+  };
   const allowed = o => {
     if (o.word==='傍' && o.wordReading==='はた' && !o.phrase?.includes('傍から見')) return false;
     if (o.partSource && dict.novelHistory?.superseded?.some(item=>
         item.word===o.word && item.p===o.partSource.p && item.chapterId===chapters[o.partSource.chapter]?.id)) return false;
     const ev = studyEvidence(o.word,o.wordReading,dict);
-    if (!ev) return false;
+    if (!ev || (o.skill==='meaning' && !retryGloss(o,ev))) return false;
     if (o.transfer) return allowExternal && ev.common;
     // A compound can occur inside a longer token before its first standalone index row.
     if (o.partSource) return seen(o.partSource.chapter,o.partSource.p);
@@ -796,7 +819,10 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
       for (const c of o.groupTargets || []) if (c !== st.ch) waiting.add(c);
     }
   }
-  const retryFor = st => st?.openReviews?.find(o=>!(o.due > now) && allowed(o));
+  const retryFor = st => {
+    const o=st?.openReviews?.find(o=>!(o.due > now) && allowed(o));
+    return o && {...o,gloss:retryGloss(o,studyEvidence(o.word,o.wordReading,dict))};
+  };
   const available = st => {
     if (st.openReviews?.length) return !!retryFor(st);
     if (waiting.has(st.ch)) return false;
@@ -825,8 +851,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
     if (ev) novelForms.push({...nf,
       sourceOrigin: 'part',
       sourceLabel: 'Из этой части',
-      meaningRu:nf.sceneSense ? briefSense(nf.sceneSense) :
-      ev.row?.sense && ev.row.phrase && nf.phrase !== ev.row.phrase ? '' : ev.gloss});
+      meaningRu:briefSense(nf.sceneSense)});
   }
 
   // 1b. Words seen in earlier parts/chapters of the novel
@@ -906,7 +931,7 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
         id: e.id,
         surface: surf,
         wordReading: e.r,
-        meaningRu: briefSense(e.ru[0]),
+        meaningRu: briefSense(selectedSense(null,e)),
         targetReading: mh,
         baseReading: katakanaToHiragana(hit.baseReading || mh),
         readingType: hit.type || '',
@@ -1350,7 +1375,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
 
     const ev = studyEvidence(word,read,dict);
     if (!ev) return;
-    const wordMeaning = sceneSense ? briefSense(sceneSense) : ev?.gloss || '';
+    const wordMeaning = briefSense(sceneSense ?? selectedSense(null,primaryEntry));
     const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
     if (targetSet.size > 0 && targetHitCount === 0) return;
 
@@ -1381,7 +1406,9 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
       if (tok.uncertain) continue;
       if (PURE_KANJI_2_4_RE.test(surf)) {
         const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
-        considerWord(surf, tok.r || entry?.r || '', entry, tok.reviewSense);
+        considerWord(surf, tok.r || entry?.r || '', entry, selectedSense(analyzeWordContext({
+          tok,entry,para:paragraphs[i],tIdx:paragraphs[i].t.indexOf(tok)
+        }),entry));
       } else {
         // Handle katakana+kanji nouns such as ラノア魔法大学 -> 魔法大学 if listed cleanly in dictionary
         const matches = surf.match(/[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}/g) || [];
@@ -1499,7 +1526,7 @@ export function findSynthesisCompounds({
       if (!chars.every((c) => exposed.has(c))) continue;
       if (activeSet.size && !chars.some((c) => activeSet.has(c))) continue;
 
-      const wordMeaning = briefSense(e.ru[0]);
+      const wordMeaning = briefSense(selectedSense(null,e));
       if (!wordMeaning) continue;
 
       const read = normalizeHiraganaAnswer(e.r);

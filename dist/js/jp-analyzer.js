@@ -511,13 +511,13 @@ export function readingTierLabel(tier, type = '') {
 
 export const REGISTER_META = {
   daily: {
-    label: 'Повседневное',
-    advice: 'Живое слово: активно используется в обычной речи и книгах — стоит учить.',
+    label: 'Без особой пометы',
+    advice: '',
     color: 'daily'
   },
   colloquial: {
     label: 'Разговорное',
-    advice: 'Живая разговорная речь и диалоги (в официальных письмах не употребляется).',
+    advice: 'Разговорная форма.',
     color: 'colloquial'
   },
   business: {
@@ -536,13 +536,13 @@ export const REGISTER_META = {
     color: 'onomatopoeia'
   },
   literary: {
-    label: 'Книжное / литературное',
-    advice: 'В быту почти не говорят — встречается в книгах и публицистике; достаточно узнавать.',
+    label: 'Стиль не уточнён',
+    advice: '',
     color: 'literary'
   },
   archaic: {
     label: 'Архаизм / устаревшее',
-    advice: 'Устаревшая лексика или старинная речь — не нужно учить для разговора.',
+    advice: 'В словаре есть помета об устаревшем употреблении.',
     color: 'archaic'
   },
   fantasy: {

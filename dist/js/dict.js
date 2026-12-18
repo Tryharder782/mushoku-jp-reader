@@ -71,13 +71,15 @@ export class DictionaryStore {
     for (const g of glossaryList) this.glossaryMap.set(g.surface, g);
 
     onProgress(48, 'Распаковка базы кандзи и чтений...');
-    const [kanjiPayload, novelHistory] = await Promise.all([
+    const [kanjiPayload, novelHistory, positions] = await Promise.all([
       fetchMaybeGzipJson('./data/kanji-db.json.gz'),
-      fetchMaybeGzipJson('./data/novel-history.json.gz').catch(() => null)
+      fetchMaybeGzipJson('./data/novel-history.json.gz').catch(() => null),
+      fetchMaybeGzipJson('./data/word-positions.json.gz').catch(() => null)
     ]);
     this.kanjiMap = kanjiPayload.kanji || {};
     this.radicalsRu = kanjiPayload.radicals || {};
     this.novelHistory = novelHistory || null;
+    if (this.novelHistory && positions) this.novelHistory.positions=positions;
 
     onProgress(75, 'Распаковка японско-русского словаря...');
     const dictEntries = await fetchMaybeGzipJson('./data/dict-core.json.gz');

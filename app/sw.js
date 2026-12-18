@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mt-jp-reader-v21.6';
+const CACHE_NAME = 'mt-jp-reader-v21.7';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -22,7 +22,8 @@ const SHELL_ASSETS = [
   './data/mushoku-glossary.json',
   './data/dict-core.json.gz',
   './data/kanji-db.json.gz',
-  './data/novel-history.json.gz'
+  './data/novel-history.json.gz',
+  './data/word-positions.json.gz'
 ];
 
 self.addEventListener('install', (event) => {

@@ -1,3 +1,4 @@
+import { selectedSense } from './context-helper.js';
 import { applyKanjiSrsResult, studyEvidence } from './study-engine.js';
 
 // A word has independent recall schedules for pronunciation and meaning.
@@ -127,7 +128,8 @@ export function chapterPlan(chapter, dict, words, keyOf) {
     const state = words.get(id);
     const reading = t.r || (!t.b && e?.r);
     const ev = dict.novelHistory ? studyEvidence(t.s,reading,dict) : {gloss:e?.ru?.[0]};
-    if (!ev?.gloss) continue;
+    const meaning = t.reviewSense || selectedSense(null,e);
+    if (!ev || !meaning) continue;
     if (t.uncertain || !reading || e?.pos === 'pn' || state?.status === 'ignore') continue;
     const matchReading = (t.b && e?.r) ? e.r : reading;
     const matchSurface = (t.b && /\p{Script=Han}/u.test(t.b)) ? t.b : t.s;
@@ -143,7 +145,7 @@ export function chapterPlan(chapter, dict, words, keyOf) {
     if (!rMap) { rMap = new Map(); byId.set(id, rMap); }
     let rec = rMap.get(matchReading);
     if (!rec) {
-      rec = { id, surface: matchSurface, reading: matchReading, ru: ev.gloss, count: 0 };
+      rec = { id, surface: matchSurface, reading: matchReading, ru: meaning, count: 0 };
       rMap.set(matchReading, rec);
     }
     rec.count++;
@@ -690,7 +692,7 @@ export function checkpointObservations(queue, ch) {
     if (q.isRetry || !q.answered) continue;
     const evidence = {
       word:q.word || q.transferWord, wordReading:q.wordReading || q.transferReading,
-      phrase:q.phrase || '', gloss:q.wordMeaning || q.transferMeaning || '',
+      senseVersion:q.senseVersion, phrase:q.phrase || '', gloss:q.wordMeaning || q.transferMeaning || '',
       wholeOnly:!!q.wholeOnly, transfer:!q.fromNovel, acceptedReadings:q.acceptedReadings,
       partSource:q.partSource, groupRetry:q.groupRetry, groupTargets:q.groupTargets
     };
