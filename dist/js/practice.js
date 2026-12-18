@@ -218,6 +218,14 @@ export function extractReadObstacles(settings = {}, kanjiStates = new Map(), wor
 
 export function grammarHint(tok, para = null, tIdx = -1) {
   const s = tok?.s || '';
+  if (s==='産めよ' && tok.b==='産む') return {
+    construction:'命令形 + よ', form:'産む → 産め + よ',
+    note:'産め — приказ «роди». Конечная частица よ усиливает требование.', withoutEnding:'Без よ остаётся приказ 産め.'
+  };
+  if (s==='〆られた' && tok.b==='締める') return {
+    construction:'〆る = 締める', form:'締める → 締められる → 〆られた',
+    note:'しめられた — прошедшее время пассива. Словами Айши разговор завершился.', withoutEnding:''
+  };
   const chain = (tok?.rs || []).slice().reverse();
   let form = '';
   let note = '';

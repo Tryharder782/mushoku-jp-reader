@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {DictionaryStore} from '../../app/js/dict.js';
 import {katakanaToHiragana,hasKanji} from '../../app/js/jp-analyzer.js';
-import {studyEvidence} from '../../app/js/study-engine.js';
+import {studyEvidence,lookupWordCard,studyCard} from '../../app/js/study-engine.js';
 global.fetch=async u=>new Response(fs.readFileSync(u.replace('./data/','dist/data/')));
 const dict=new DictionaryStore();
 await dict.init();
@@ -23,7 +23,19 @@ for (const m of dict.manifest.chapters) {
   const chapter=JSON.parse(fs.readFileSync('dist/data/chapters/'+m.id+'.json'));
   for (const [p,para] of chapter.paragraphs.entries()) {
     for (const [i,t] of para.t.entries()) {
-      if (!hasKanji(t.s)) continue;
+      if (t.reviewSense) {
+        const entry = dict.getEntry(t.d);
+        const card = lookupWordCard({id:t.d,tok:t,entry,chapterId:m.id,pIdx:p,para,tIdx:i},dict);
+        assert(card?.ru && studyCard(card,dict)?.ru && t.reviewSense.startsWith(card.ru),
+          m.id+' ¶'+(p+1)+' '+t.s+' lost its contextual meaning');
+      }
+      if (!hasKanji(t.s)) {
+        if (t.reviewSense) {
+          assert(!t.author && !t.uncertain && dict.getEntry(t.d), m.id+' '+t.s);
+          reviewed++;
+        }
+        continue;
+      }
       checked++;
       if ((t.b==='行う' && /^行っ/.test(t.s)) || (t.b==='通う' && /^通っ/.test(t.s))) {
         const key=`${t.s}[${t.r}]<-${t.b}`;
@@ -37,7 +49,8 @@ for (const m of dict.manifest.chapters) {
         const e=dict.getEntry(t.d);
         const loc=m.id+' ¶'+(p+1)+' '+t.s+' '+t.r;
         assert(!t.author && !t.uncertain,loc);
-        assert(e?.k.includes(t.s) && katakanaToHiragana(e.r)===t.r,loc);
+        assert(e?.k.includes(t.b || t.s),loc);
+        if (!t.b) assert([e.r,...e.ra || []].map(katakanaToHiragana).includes(t.r),loc);
         assert(studyEvidence(t.s,t.r,dict)?.row,loc);
         continue;
       }

@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const draftKey = 'mt-reader-quiz-v21.4';
+const draftKey = 'mt-reader-quiz-v21.5';
 
 async function logStudyEvents(newEvents) {
   if (!Array.isArray(newEvents) || !newEvents.length) return;
@@ -261,7 +261,7 @@ function isHardWordToken(tok, entry) {
 
 function getWordKey(tok, entry) {
   const base = baseWordKey(tok,entry);
-  const alias = reviewedAliases.get(tok.s+'|'+tok.r);
+  const alias = reviewedAliases.get(tok.s+'|'+(tok.r || ''));
   if (alias && wordStates.has(alias) && !wordStates.has(base)) return alias;
   const variant = 'form:' + JSON.stringify([base,tok.s,tok.r || '']);
   const old = wordStates.get(base);
@@ -323,7 +323,7 @@ function buildKanjiMeaningHint(surface) {
     const k = dict.getKanji(ch);
     if (k?.ru?.length) parts.push(`${ch} (${k.ru[0]})`);
   }
-  return parts.length ? `По смыслу кандзи: ${parts.join(' + ')}` : '';
+  return parts.length ? `Перевод слова не найден. Отдельные знаки · ${parts.join(' + ')}` : '';
 }
 
 function renderWordGlossesHtml(entry, surface, ctxAnalysis = null) {
@@ -347,7 +347,7 @@ function renderWordGlossesHtml(entry, surface, ctxAnalysis = null) {
       <ul class="gloss-list">${entry.ru.map((g) => `<li>${formatRuGlossHtml(g, esc)}</li>`).join('')}</ul>
     `;
   }
-  const hint = buildKanjiMeaningHint(entry.k?.[0] || surface);
+  const hint = ctxAnalysis?.contextGlosses?.length ? '' : buildKanjiMeaningHint(entry.k?.[0] || surface);
   const enList = entry.en || [];
   return `
     ${ctxAnalysis?.contextGlosses?.length ? `
@@ -1144,6 +1144,7 @@ function buildKanjiBreakdownHtml(wordKanji, wordReading, showSectionHeader = tru
             ` : `
               <div class="kanji-meaning">${esc(meaningsRu)}</div>
             `}
+            ${k.examplesRu?.length ? '<div class="kanji-general-line">'+esc(k.examplesRu.join(' · '))+'</div>' : ''}
             <div class="kanji-submeta">
               ${jlptBadge}
               <span class="badge">${esc(gradeLabel(k.g))}</span>
@@ -1579,6 +1580,9 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   // TAB 1: Meaning (Idiom + Glossary + Contextual vs General + Status)
   const before = para.t.slice(0, tIdx).map(t => t.s).join('');
   let meaningHtml = `<div class="study-example" lang="ja">${esc(before)}<mark>${esc(tok.s)}</mark>${esc(paraPlain.slice(before.length + tok.s.length))}</div>`;
+  if (tok.b && tok.r && tok.s !== dispKanji) {
+    meaningHtml += '<div class="muted-sm" lang="ja">'+esc(tok.s)+'【'+esc(tok.r)+'】</div>';
+  }
   if (grammar.note || grammar.construction || tok.b) {
     const sumTitle = grammar.construction || grammar.form || (tok.b ? `${tok.b} → ${tok.s}` : tok.s);
     meaningHtml += `<details class="grammar-mini"><summary>Мини-разбор формы: ${esc(sumTitle)}</summary><div class="grammar-mini-body">${grammar.form ? `<div><strong>${esc(grammar.form)}</strong></div>` : ''}${grammar.note ? `<div>${esc(grammar.note)}</div>` : ''}${grammar.withoutEnding ? `<div class="muted-sm" style="margin-top:4px;">${esc(grammar.withoutEnding)}</div>` : ''}</div></details>`;
@@ -1645,7 +1649,8 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
   if (!isKanaGrammarToken) {
     const senses = [...new Set([...(ctxAnalysis.contextGlosses || []), gl?.meaning_ru, ...(entry?.ru || []), idiom?.meaning_ru]
       .filter(Boolean).map(formatRuGloss))].sort((a,b) => Number(/^\(см\./.test(a)) - Number(/^\(см\./.test(b)));
-    const custom = (wState?.sentence === paraPlain && wState?.ru) || senses[0] || '';
+    const custom = (wState?.sentence === paraPlain && !wState?.superseded && wState?.ru) ||
+      (ctxAnalysis.contextGlosses.length===1 || senses.length===1 ? senses[0] : '') || '';
     meaningHtml += `<label class="sense-label">Перевод для карточки
       <input id="word-sense" list="word-senses" value="${esc(custom)}" placeholder="Свой перевод">
       <datalist id="word-senses">${senses.map(s => `<option value="${esc(s)}"></option>`).join('')}</datalist></label>`;
@@ -2416,7 +2421,7 @@ function renderQuizModal() {
   const revealed = q.answered || q.revealed;
   const audioKana = q.wordReading || q.transferReading || (!meaning ? q.correct : '');
   const showAudioBtn = Boolean(revealed && settings.enableAudioAfterAttempt !== false && audioKana && canSpeakJa());
-  const kanaStep = !meaning && q.answered && !q.isCorrect && !q.alternate && !q.disputed && !q.isRetry && Boolean(q.wordReading) && Boolean(q.wordMeaning);
+  const kanaStep = !meaning && !q.assisted && q.answered && !q.isCorrect && !q.alternate && !q.disputed && !q.isRetry && Boolean(q.wordReading) && Boolean(q.wordMeaning);
   const showTranslation = !kanaStep || Boolean(q.kanaCheck);
   const prompt = compound || meaning || q.wholeOnly ? esc(word) : renderHighlightedTransferWord(word, q.ch);
   const evidence = q.answered ? readingResults(q) : [];
@@ -2441,7 +2446,7 @@ function renderQuizModal() {
     <div class="quiz-card"><div class="quiz-type-label">${meaning ? 'Вспомни значение всего слова' : (compound || q.wholeOnly) ? 'Введи чтение всего слова' : 'Введи чтение выделенного кандзи или всего слова'}</div>
     ${q.phrase ? `<div class="study-example" lang="ja">${esc(q.phrase)}</div>` : ''}
     <div lang="ja" class="${compound || meaning || q.wholeOnly ? 'quiz-compound-word' : 'quiz-transfer-word'}">${prompt}</div></div>
-    ${!revealed ? recallControls(meaning) : `<div class="quiz-feedback ${q.isCorrect ? 'is-ok' : q.answered ? 'is-err' : ''}" aria-live="polite">
+    ${!revealed ? recallControls(meaning) : `<div class="quiz-feedback ${q.assisted ? '' : q.isCorrect ? 'is-ok' : q.answered ? 'is-err' : ''}" aria-live="polite">
     <div class="quiz-fb-head">${label}</div>
     ${q.typedAnswer ? `<div>Твой ответ · ${esc(q.typedAnswer)}</div>` : ''}
     <h3>${esc(q.correct)}</h3>
@@ -2588,7 +2593,7 @@ function renderQuizModal() {
           activeQuiz.compoundStats.answered++;
           if (q.isCorrect && !q.assisted) activeQuiz.compoundStats.clean++;
         }
-        if (!q.isCorrect && !q.partial) activeQuiz.queue.push({...q, answered:false,
+        if (!q.assisted && !q.isCorrect && !q.partial) activeQuiz.queue.push({...q, answered:false,
           revealed:false, unknown:false, alternate:false, typedAnswer:'', isCorrect:null, isRetry:true});
       }
       renderQuizModal();
@@ -3143,11 +3148,10 @@ function getSceneProbeInlineGloss(tok, para, tIdx) {
     entry = dict.lookupSurface(tok.s, tok.r) || dict.lookupSurface(tok.b || tok.s, '') || null;
   }
   const ctx = entry ? analyzeWordContext({ tok, entry, para, tIdx }) : null;
-  const mean = gl?.meaning_ru
+  const mean = tok.reviewSense || gl?.meaning_ru
     || ctx?.contextGlosses?.[0]
     || (entry?.ru?.[0] ? formatRuGloss(entry.ru[0]) : '')
-    || buildKanjiMeaningHint(tok.s)
-    || 'Нет краткой справки';
+    || 'Нет проверенного перевода для этой формы';
   return {
     surface: tok.s,
     reading: tok.r || entry?.r || '',
@@ -3156,7 +3160,7 @@ function getSceneProbeInlineGloss(tok, para, tIdx) {
 }
 
 function renderRubyTokenHtml(tok) {
-  if (!tok.r || !hasKanji(tok.s)) return esc(tok.s);
+  if (!tok.r) return esc(tok.s);
   const segs = buildRubySegments(tok.s, tok.r, dict.kanjiMap);
   return segs.map((seg) => seg.rt ? `<ruby>${esc(seg.text)}<rt>${esc(seg.rt)}</rt></ruby>` : esc(seg.text)).join('');
 }

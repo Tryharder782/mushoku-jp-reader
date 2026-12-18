@@ -233,7 +233,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
       }
     }
     // If all non-suru noun glosses were moved into contextGlosses leaving none in general, keep full set accessible if needed
-    if (contextGlosses.length === ruList.length && tag === 'noun' && ruList.length <= 1) {
+    if (contextGlosses.length === ruList.length && tag === 'noun') {
       contextGlosses.length = 0;
       generalGlosses.push(...ruList);
     }
@@ -265,7 +265,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
   if (tok?.s === '目' && /[0-9０-９一二三四五六七八九十百]+(?:枚|回|度|人|日|年|週|冊|番|本|個|時間)$/.test(left))
     local = 'порядковый суффикс (который по счёту)';
   if (local) {
-    contextLabel = glossary ? 'термин мира романа' : 'предполагаемый смысл';
+    contextLabel = tok.reviewSense ? 'по контексту' : glossary ? 'термин мира романа' : 'предполагаемый смысл';
     contextGlosses.splice(0, contextGlosses.length, local);
     generalGlosses.splice(0, generalGlosses.length, ...ruList);
   }

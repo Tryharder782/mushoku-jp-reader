@@ -348,10 +348,28 @@ function expandReadingVariants(baseReading) {
  * identifying which reading of each kanji is active and its rarity tier!
  * Returns array of { char, reading, type, tier, tierLabel, okurigana }
  */
+// The prefix is pronounced too. Only split verified counter forms, never
+// infer an individual reading from the unconsumed part of an arbitrary word.
+const counterParts = new Map([
+  ['ヶ月','かげつ','げつ'], ['ヵ月','かげつ','げつ'],
+  ['1枚','いちまい','まい'], ['2枚','にまい','まい'], ['3枚','さんまい','まい'],
+  ['1年','いちねん','ねん'], ['3年','さんねん','ねん'],
+  ['1階','いっかい','かい'], ['2階','にかい','かい'], ['3階','さんがい','がい'], ['3階','さんかい','かい'],
+  ['3人','さんにん','にん'], ['4人','よにん','にん'],
+  ['1回','いっかい','かい'], ['2回','にかい','かい'],
+  ['10万','じゅうまん','まん'], ['10代','じゅうだい','だい']
+].map(([word,full,part])=>[word+'|'+full,part]));
+
 export function alignWordReading(kanjiWord, fullReading, kanjiMap) {
   if (!kanjiWord || !fullReading) return [];
   const readingHira = katakanaToHiragana(fullReading);
   const chars = [...kanjiWord];
+  const suffix = counterParts.get(kanjiWord.normalize('NFKC')+'|'+readingHira);
+  if (suffix) {
+    const base = suffix==='がい' ? 'かい' : suffix;
+    return [{char:chars.at(-1),matched:suffix,baseReading:base,rawReading:base,
+      type:'он',tier:1,tierLabel:readingTierLabel(1)}];
+  }
 
   // Collect kanji positions + kana segments
   const segs = chars.map((ch, idx) => ({
@@ -466,8 +484,8 @@ export function alignWordReading(kanjiWord, fullReading, kanjiMap) {
     return [{
       char: kanjiList[0],
       matched: coreReading || readingHira,
-      baseReading: coreReading || readingHira,
-      rawReading: coreReading || readingHira,
+      baseReading: null,
+      rawReading: null,
       type: 'особое',
       tier: 3,
       tierLabel: 'Особое / нестандартное (дзюкудзикун/атэдзи)'
@@ -636,6 +654,7 @@ function alignCoreToSegments(coreSurf, coreRead, kanjiMap) {
  */
 export function buildRubySegments(surface, reading, kanjiMap) {
   if (!surface) return [];
+  if (surface==='〆られた' && reading==='しめられた') return [{text:'〆',rt:'しめ'},{text:'られた',rt:null}];
   if (!reading || !hasKanji(surface)) return [{ text: surface, rt: null }];
   const rHira = katakanaToHiragana(reading);
   if (!rHira || rHira === katakanaToHiragana(surface)) {

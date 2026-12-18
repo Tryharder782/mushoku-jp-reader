@@ -579,7 +579,7 @@ export function studyEvidence(word,reading,dict) {
   const everyday = getDictEntriesByWord(word,dict).find(e => spokenForm(e,word,r,dict));
   if (!row && !everyday) return null;
   const e = (row?.id && dict.getEntry(row.id)) || everyday;
-  const gloss = briefSense(row?.sense) || (e && (e===everyday || e.ru?.length===1 || String(e.id).startsWith('ov-'))
+  const gloss = row?.sense ? briefSense(row.sense) : (e && (e===everyday || e.ru?.length===1 || String(e.id).startsWith('ov-'))
     ? briefSense(e.ru?.[0]) : '');
   return {row,gloss,common:!!everyday};
 }
@@ -588,28 +588,51 @@ export function studyEvidence(word,reading,dict) {
 export function applyReadingReviews(words, states, dict) {
   const records = dict?.novelHistory?.reviewed || [];
   const aliases = new Map();
+  const superseded = dict?.novelHistory?.superseded || [];
   const chapters = dict?.novelHistory?.chapters || [];
   for (const [id,card] of words) {
     if (!card.sentence || !card.chapterId || !Number.isInteger(card.pIdx)) continue;
+    if (card.fromLookup && !card.customSense && superseded.some(o=>
+        o.chapterId===card.chapterId && o.p===card.pIdx && o.word===card.surface)) {
+      words.set(id,{...card,superseded:true});
+      continue;
+    }
     const hit = records.find(r=>r.word===card.surface && r.p===card.pIdx &&
       chapters[r.chapter]?.id===card.chapterId && card.sentence.includes(r.phrase));
-    if (!hit || !card.sentence.includes(card.surface) || card.sentence.split(card.surface).length!==2) continue;
+    if (!hit || !card.sentence.includes(card.surface)) continue;
+    const count = card.sentence.split(card.surface).length-1;
+    if (count>1) {
+      const same = records.filter(r=>r.word===hit.word && r.chapter===hit.chapter && r.p===hit.p);
+      if (same.length!==count || same.some(r=>r.reading!==hit.reading || r.gloss!==hit.gloss)) {
+        if (card.fromLookup && !card.customSense) words.set(id,{...card,superseded:true});
+        continue;
+      }
+    }
     const changed = card.reading !== hit.reading;
     const corrected = {...card,reading:hit.reading,sceneSense:hit.gloss,
       ru:card.customSense ? card.ru : hit.gloss,reviewed:true};
     words.set(id,corrected);
     if (changed || id !== hit.id) aliases.set(hit.word+'|'+hit.reading,id);
   }
-  for (const st of states.values()) {
+  for (const [ch,st] of states) {
     if (!st.openReviews?.length) continue;
     st.openReviews = st.openReviews.map(o=>{
-      if (o.transfer || !o.word) return o;
+      if (!o.word) return o;
+      // Repair previous quizzes that assigned a whole counter to its final kanji.
+      if (o.skill==='reading' && !o.wholeOnly && o.word.length>1 && o.wordReading &&
+          o.reading===o.wordReading && /[0-9０-９ヶヵ]/.test(o.word)) {
+        const part = alignWordReading(o.word,o.wordReading,dict.kanjiMap)
+          .find(a=>a.char===ch && a.baseReading)?.matched;
+        o = part ? {...o,reading:part,acceptedReadings:[part,o.wordReading]}
+          : {...o,wholeOnly:true,acceptedReadings:[o.wordReading]};
+      }
+      if (o.transfer) return o;
       const matches = records.filter(r=>r.word===o.word && (o.partSource
         ? r.chapter===o.partSource.chapter && r.p===o.partSource.p
         : o.phrase && o.phrase===r.phrase));
       if (matches.length!==1) return o;
       const hit = matches[0];
-      if (hit.reading===o.wordReading && o.skill!=='meaning') return o;
+      if (hit.reading===o.wordReading) return {...o,gloss:hit.gloss,phrase:hit.phrase};
       // Old segment boundaries may no longer be valid. Ask for the whole reading.
       return {...o,wordReading:hit.reading,gloss:hit.gloss,phrase:hit.phrase,
         ...(o.skill==='reading' ? {wholeOnly:true,reading:hit.reading,acceptedReadings:[hit.reading]} : {})};
@@ -619,7 +642,15 @@ export function applyReadingReviews(words, states, dict) {
 }
 
 export function studyCard(card,dict) {
-  if (!hasKanji(card.surface || '')) return card;
+  if (card.superseded && !card.customSense) return null;
+  if (!hasKanji(card.surface || '')) {
+    if (card.customSense || !card.fromLookup || card.reviewed) return card;
+    if (card.surface==='にぎにぎしている' && card.sceneSense!=='сжимает и разжимает пальцы') return null;
+    if (card.sceneSense) return card;
+    const e = dict?.getEntry?.(card.id);
+    if (e && e.ru?.length!==1) return null;
+    return card;
+  }
   // Legacy hata cards without an example cannot be disambiguated.
   if (card.surface==='傍' && card.reading==='はた' && !card.sentence?.includes('傍から見')) return null;
   const evidence = studyEvidence(card.surface,card.reading,dict);
@@ -646,11 +677,13 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   if (!surface || tok.p || !id || !para || !chapterId) return null;
   const hasHan = hasKanji(surface);
   const grammar = ['prt','aux-v','aux','conj','int','suf'].includes(entry?.pos);
-  if (!hasHan && (readingOnly || grammar || !/^[ぁ-ゖァ-ヺー]+$/.test(surface))) return null;
+  const symbolWord = surface==='〆られた' && tok.r==='しめられた' && tok.reviewSense;
+  if (!hasHan && !symbolWord && (readingOnly || grammar || !/^[ぁ-ゖァ-ヺー]+$/.test(surface))) return null;
   // Do not infer an inflected pronunciation from a dictionary headword.
   const reading = tok.uncertain ? '' : (tok.r || (!tok.b && (glossary?.reading || entry?.r)) || '');
   const sentence = para.t.map(t=>t.s).join('');
-  const sceneSense = analyzeWordContext({tok,entry,glossary,para,tIdx}).contextGlosses?.[0] || '';
+  const {contextGlosses} = analyzeWordContext({tok,entry,glossary,para,tIdx});
+  const sceneSense = contextGlosses.length===1 ? contextGlosses[0] : '';
   const card = {
     id, status:'learning', surface, original:surface, reading, sentence, chapterId, pIdx,
     sceneSense, reg:entry?.reg || (glossary ? 'fantasy' : 'daily'), jlpt:entry?.j || 0,
@@ -661,8 +694,9 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
     const verified = studyCard(card,dict);
     return {...card,ru:verified?.ru || ''};
   }
-  const ru = briefSense(sceneSense || glossary?.meaning_ru || entry?.ru?.[0]);
-  return ru ? {...card,reading:'',ru} : null;
+  const ru = briefSense(sceneSense || glossary?.meaning_ru ||
+    (entry?.ru?.length===1 && !tok.b ? entry.ru[0] : ''));
+  return ru ? {...card,reading:symbolWord ? reading : '',ru} : null;
 }
 
 // A second tap on a revealed token opens the meaning. Preserve all prior grades.
@@ -701,6 +735,8 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
   };
   const allowed = o => {
     if (o.word==='傍' && o.wordReading==='はた' && !o.phrase?.includes('傍から見')) return false;
+    if (o.partSource && dict.novelHistory?.superseded?.some(item=>
+        item.word===o.word && item.p===o.partSource.p && item.chapterId===chapters[o.partSource.chapter]?.id)) return false;
     const ev = studyEvidence(o.word,o.wordReading,dict);
     if (!ev) return false;
     if (o.transfer) return allowExternal && ev.common;
@@ -1230,7 +1266,7 @@ function addAlignedKanjiReadings(surface, reading, kanjiMap, seenReadsMap) {
   if (!surface || !reading) return;
   const al = alignWordReading(surface, katakanaToHiragana(reading), kanjiMap);
   for (const seg of al) {
-    if (!seg?.char) continue;
+    if (!seg?.char || !seg.baseReading) continue;
     let set = seenReadsMap.get(seg.char);
     if (!set) {
       set = new Set();
@@ -1251,7 +1287,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
   const end = Math.min(paragraphs.length, part?.end ?? paragraphs.length);
 
   const byWord = new Map();
-  const considerWord = (word, rawReading, rawEntry) => {
+  const considerWord = (word, rawReading, rawEntry, sceneSense) => {
     if (!word || !PURE_KANJI_2_4_RE.test(word) || byWord.has(word)) return;
     const chars = [...word];
     if (new Set(chars).size < 2 || word.includes('々')) return;
@@ -1271,7 +1307,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
 
     const ev = studyEvidence(word,read,dict);
     if (!ev) return;
-    const wordMeaning = ev?.gloss || '';
+    const wordMeaning = sceneSense ? briefSense(sceneSense) : ev?.gloss || '';
     const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
     if (targetSet.size > 0 && targetHitCount === 0) return;
 
@@ -1302,7 +1338,7 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
       if (tok.uncertain) continue;
       if (PURE_KANJI_2_4_RE.test(surf)) {
         const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
-        considerWord(surf, tok.r || entry?.r || '', entry);
+        considerWord(surf, tok.r || entry?.r || '', entry, tok.reviewSense);
       } else {
         // Handle katakana+kanji nouns such as ラノア魔法大学 -> 魔法大学 if listed cleanly in dictionary
         const matches = surf.match(/[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}/g) || [];

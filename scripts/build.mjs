@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import kuromoji from 'kuromoji';
+import { sceneEntries, makeSceneReviewer } from './scene-reviews.mjs';
 import { reviewedReading, analyzeWordContext, formatRuGloss } from '../app/js/context-helper.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
@@ -615,6 +616,9 @@ async function main() {
     }
   }
 
+  // Directly linked after tokenization. Do not let these compete for unrelated homographs.
+  dictEntries.push(...sceneEntries);
+
   // Cross-entry Russian inheritance: share RU glosses ONLY when kanji + exact reading match (no homophone pollution!)
   const ruByKanjiReading = new Map();
   const ruByExactForm = new Map();
@@ -675,7 +679,6 @@ async function main() {
   for (const e of dictEntries) {
     if (!e.ru || !e.ru.length) continue;
     const selfRead = katakanaToHiragana(e.r);
-    const hasRealGloss = e.ru.some((rg) => !xrefRe.test(rg) && !/см\.\)/.test(rg));
     const nextRu = [];
     for (const g of e.ru) {
       const m = g.match(xrefRe);
@@ -689,10 +692,12 @@ async function main() {
         // Pure self-reference like "(см.) あせび" or "(см.) いかにも" -> drop
         continue;
       }
-      const pool = (targetKanji ? bySurface.get(targetKanji) : null) || bySurface.get(targetRead) || [];
-      const target =
-        pool.find((x) => x.id !== e.id && katakanaToHiragana(x.r) === targetRead && (x.ru || []).some((rg) => !/см\.\)/.test(rg))) ||
-        pool.find((x) => x.id !== e.id && (x.ru || []).some((rg) => !/см\.\)/.test(rg)));
+      // A kana-only cross-reference can point to several homophones.
+      // Require the spelling when supplied and never borrow a different reading.
+      const pool = bySurface.get(targetKanji || targetRead) || [];
+      const candidates = pool.filter(x => x.id !== e.id &&
+        (!targetKanji || x.k.includes(targetKanji)) && katakanaToHiragana(x.r) === targetRead);
+      const target = candidates.length === 1 && !/[0-9]/.test(g.slice(g.indexOf(m[2]))) ? candidates[0] : null;
       if (target) {
         const usable = (target.ru || []).filter((rg) => !/см\.\)/.test(rg)).slice(0, 2);
         if (usable.length) {
@@ -703,10 +708,12 @@ async function main() {
           continue;
         }
       }
-      // Drop redundant unresolved "(см.)" when real Russian glosses already exist on this entry
-      if (!hasRealGloss && !nextRu.includes(g)) nextRu.push(g);
     }
-    if (nextRu.length) e.ru = nextRu.slice(0, 5);
+    // A pointer is not a translation. Retain useful text preceding an inline reference.
+    e.ru = nextRu.map(g=>/см\.\)/.test(g) ? g.split(/;\s*[^;]*см\.\)/)[0].trim() : g)
+      .filter(g=>!/см\.\)/.test(g))
+      .slice(0,5);
+    if (!e.ru.length) delete e.ru;
   }
   console.log(`Resolved ${xrefResolved} Warodai (см.) cross-references.`);
 
@@ -850,9 +857,17 @@ async function main() {
 
     // Build Russian meanings from kanji-ru-overrides (highest priority), EN->RU gloss table & jmdict-rus fallback
     const ruSet = new Set();
+    const examplesRu = [];
     if (Array.isArray(kanjiRuOverrides[ch]) && kanjiRuOverrides[ch].length) {
       for (const m of kanjiRuOverrides[ch]) {
-        if (m) ruSet.add(m);
+        if (!m) continue;
+        const example = m.match(/^(.+) \(в ([一-龯]+)\)$/);
+        if (example) {
+          examplesRu.push(example[2]+' — '+example[1]);
+        } else if (/[一-龯]/.test(m)) {
+          examplesRu.push(m);
+          ruSet.add(m.split(/ в | \(/)[0]);
+        } else ruSet.add(m);
       }
     } else {
       const isMilitary = enMeanings.some((m) => m.toLowerCase() === 'soldier');
@@ -873,6 +888,7 @@ async function main() {
       }
     }
 
+    if (!ruSet.size && examplesRu.length) ruSet.add('значение в составе слова');
     const kEntry = {
       s: kc.misc?.strokeCounts?.[0] || 0,
       g: grade,
@@ -884,6 +900,7 @@ async function main() {
       en: enMeanings.slice(0, 4),
       rad: kradfile.kanji?.[ch] || []
     };
+    if (examplesRu.length) kEntry.examplesRu = examplesRu;
     if (nanori.length) kEntry.nan = nanori.slice(0, 6);
     kanjiOut[ch] = kEntry;
   }
@@ -1527,6 +1544,8 @@ async function main() {
 
   const manifestChapters = [];
   const dictById = new Map(dictEntries.map((e) => [e.id, e]));
+  const reviewer = makeSceneReviewer(dictById, [218,234].flatMap(start =>
+    readJson(path.join(SOURCES, `review-${start}.json`))));
   const seenAdvKanji = new Set(); // non-basic kanji (N3–N1 and non-JLPT, excluding N5/N4)
 
   for (const ch of rawChapters) {
@@ -1542,6 +1561,8 @@ async function main() {
       const rawP = ch.paragraphs[idx];
       totalChars += rawP.text.length;
       const built = mergeAndBuildParagraph(rawP, kParas[idx]);
+      reviewer.apply(ch.ep, idx, built.t);
+      if (built.t.map(t=>t.s).join('') !== rawP.text) throw Error('Text changed in '+ch.ep+' ¶'+idx);
       outParas.push(built);
 
       for (const kc of extractKanjiChars(rawP.text)) uniqKanji.add(kc);
@@ -1645,6 +1666,7 @@ async function main() {
     return idx;
   };
 
+  reviewer.finish();
   const reviewed = [];
   const studyPairs = new Map();
   const histWords = {};
@@ -1662,12 +1684,12 @@ async function main() {
         if (tok.p) continue;
         const entry = dictById.get(tok.d);
         const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
-        if (!tok.uncertain && /^[ぁ-ゖー]+$/.test(reading) && hasKanji(tok.s)) {
-          if (tok.reviewSense) {
+        if (!tok.uncertain && tok.reviewSense) {
             const at = toks.indexOf(tok);
-            reviewed.push({word:tok.s,reading,id:tok.d,chapter:chIdx,p:pIdx,gloss:tok.reviewSense,
+            reviewed.push({word:tok.s,reading:tok.r || '',id:tok.d,chapter:chIdx,p:pIdx,gloss:tok.reviewSense,
               phrase:toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('')});
-          }
+        }
+        if (!tok.uncertain && /^[ぁ-ゖー]+$/.test(reading) && hasKanji(tok.s)) {
           const key = tok.s + '|' + reading;
           if (!studyPairs.has(key)) {
             const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
@@ -1717,7 +1739,7 @@ async function main() {
     }
   }
   const novelHistory = {
-    reviewed, studyPairs:[...studyPairs.values()],
+    reviewed, superseded:reviewer.superseded, studyPairs:[...studyPairs.values()],
     chapters: manifestChapters.map((c) => ({ id: c.id, ep: c.ep, title: c.title })),
     snippets,
     words: histWords,

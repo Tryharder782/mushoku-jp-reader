@@ -1,0 +1,154 @@
+// Corrections are applied after segmentation, before chapter statistics and study indexes.
+export const sceneEntries = [
+  ['pillow','だきまくら','подушка для обнимания','n','抱きまくら'],
+  ['chest','きゅいらす','кираса, нагрудник','n','胸甲'],
+  ['seat','りせき','временно покинуть своё место','vs','離席'],
+  ['lean','ぜんけい','наклон вперёд','n','前傾'],
+  ['star','ろくぼうせい','шестиконечная звезда','n','六芒星'],
+  ['strict','きびしめ','довольно строгий','n','厳しめ'],
+  ['social','りあじゅう','человек с насыщенной личной жизнью','n','リア充'],
+  ['north','ほくしん','Северный бог (титул)','n','北神'],
+  ['north-rank','ほくてい','Северный император (титул)','n','北帝'],
+  ['water-rank','すいてい','Император воды (титул)','n','水帝'],
+  ['niginigi','にぎにぎする','сжимать и разжимать пальцы','vs'],
+  ['eleventh','だいじゅういち','одиннадцатый','num','第１１'],
+  ['tremble','ブルる','дрожать от страха, трусить','v5'],
+  ['grapple','くんずほぐれつ','то сцепляясь, то размыкая объятия','adv'],
+  ['sentinel','センチネル','страж, часовой','n']
+].map(([key,r,ru,pos,k])=>({id:'scene-'+key,k:k?[k]:[],r,ru:[ru],pos,reg:key==='niginigi'?'onomatopoeia':/^(north|water|chest)/.test(key)?'fantasy':
+  ['tremble','social'].includes(key)?'colloquial':'daily'}));
+
+const byCompound = new Map(sceneEntries.filter(e=>e.k.length).map(e=>[e.k[0],e]));
+
+const numbers = new Map([
+  ['１人','ひとり','один человек'], ['２人','ふたり','двое'],
+  ['１回','いっかい','один раз'], ['３階','さんがい','третий этаж'],
+  ['１０万','じゅうまん','сто тысяч'], ['１０代','じゅうだい','возраст от десяти до девятнадцати лет'],
+  ['ヶ月','かげつ','месяцев (при указании длительности)']
+].map(([s,r,ru])=>[s,{r,ru}]));
+
+const birth = {
+  '産めよ':['роди',['частица よ','повелительная форма']],
+  '産める':['может родить',['потенциальная форма']],
+  '産めね':['если не может родить',['отрицательное условие с ば','потенциальная форма']],
+  '産めない':['не может родить',['отрицание','потенциальная форма']],
+  '産めん':['можешь родить?',['разговорное сокращение 産めるの','потенциальная форма']],
+  '産めて':['быть в состоянии родить',['форма на て','потенциальная форма']]
+};
+
+function context(t,prev,next,ep,p) {
+  if (numbers.has(t.s)) return numbers.get(t.s);
+  if (t.s==='家' && t.r==='か') {
+    if (['ラトレイア','グレイラット','グリモル','伯爵','侯爵'].includes(prev))
+      return {r:'け',d:'1191750',ru:'семья, род'};
+    if (prev==='一度' || prev==='かい') return {r:'いえ',d:'1191730',ru:'дом'};
+  }
+  if (t.s==='大幅' && ['短縮','に'].includes(next)) return {ru:'значительно, существенно'};
+  if (t.s==='経験者') return {ru:'человек, который сам через это прошёл'};
+  if (t.s==='にぎにぎしている' && prev==='を')
+    return {d:'scene-niginigi',b:'にぎにぎする',rs:['〜ている','форма на て'],ru:'сжимает и разжимает пальцы'};
+  if (Object.hasOwn(birth,t.s) && (t.s!=='産めん' || next==='の')) {
+    const [ru,rs]=birth[t.s];
+    return {d:'1588410',b:'産む',ru,rs};
+  }
+  if (t.s==='小人' && next==='族') return {r:'こびと',d:'2860036',ru:'представитель малорослого народа'};
+  if (t.s==='主' && ep===233 && p===3) return {r:'ぬし',d:'1324960',ru:'хозяин додзё'};
+  if (t.s==='よし' && t.d==='2607700') return {d:'2607690',ru:next==='よし'?'ну-ну, всё хорошо':'ладно'};
+  if (t.s==='メンツ') return {ru:prev==='の' && ep===237 && p===252?'участники группы':'репутация, престиж'};
+  if (t.s==='新米' && next==='の') return {ru:'новичок'};
+}
+
+function joinForms(tokens) {
+  for (let i=0;i<tokens.length-1;i++) {
+    const [a,b,c]=tokens.slice(i,i+3);
+    const join = (n,d,extras={})=>{
+      const span=tokens.slice(i,i+n);
+      if (span.some(t=>t.author || t.g || t.idm!=null)) return;
+      tokens.splice(i,n,{s:span.map(t=>t.s).join(''),d,...extras});
+    };
+    if (a.author || a.g || a.idm!=null) continue;
+    if (a.s==='目と' && !b.author && !b.g && b.idm==null) {
+      const listing=b.s==='か';
+      tokens.splice(i,listing?2:1,{s:'目',r:'め',d:'1604890',reviewSense:'глаза, взгляд'},
+        listing?{s:'とか',d:'1008530'}:{s:'と',d:'1008490'});
+      continue;
+    }
+    if (a.s==='床や' && b.s==='壁') {
+      tokens.splice(i,1,{s:'床',r:'ゆか',d:'1349380',reviewSense:'пол'},{s:'や',d:'2028960'});
+      continue;
+    }
+    const pair=a.s+b.s;
+    const match=byCompound.get(pair) || byCompound.get(pair+(c?.s || ''));
+    if (match && match.k[0]!=='第１１') {
+      join(pair===match.k[0]?2:3,match.id,{r:match.r,reviewSense:match.ru[0]});
+      continue;
+    }
+    if (pair==='来られた' && tokens[i-1]?.s==='連れて')
+      join(2,'1547720',{b:'来る',r:'こられた',rs:['прошедшее время','пассив'],reviewSense:'привели, привезли'});
+    if (pair==='歪んだ') join(2,'1585360',{b:'歪む',r:'ゆがんだ',rs:['прошедшее время'],reviewSense:'исказился'});
+    if (pair==='叩きこんで') join(2,'1416090',{b:'叩きこむ',r:'たたきこんで',rs:['форма на て'],reviewSense:'упечь в тюрьму'});
+    if (pair==='叩きのめして') join(2,'1416060',{b:'叩きのめす',r:'たたきのめして',rs:['форма на て'],reviewSense:'разгромить, избить'});
+    if (pair==='抱き寄せた') join(2,'1597320',{b:'抱き寄せる',r:'だきよせた',rs:['прошедшее время'],reviewSense:'притянул к себе'});
+    if (a.s==='〆' && b.s==='られた')
+      join(2,'1436570',{r:'しめられた',b:'締める',rs:['прошедшее время','пассив'],reviewSense:'разговор завершился'});
+    if (a.s==='第１' && b.s==='１' && c?.s==='王子')
+      join(2,'scene-eleventh',{r:'だいじゅういち',reviewSense:'одиннадцатый'});
+    if (a.s==='くんず' && b.s==='ほぐれつ') join(2,'scene-grapple');
+    if (a.s==='だらし' && b.s==='ない') join(2,'1007500');
+    if (a.s==='センチ' && b.s==='ネル') join(2,'scene-sentinel');
+    if (a.s==='ブル' && b.s==='っ' && c?.s==='てる')
+      join(3,'scene-tremble',{b:'ブルる',reviewSense:'трясусь от страха'});
+    if (a.s==='ブル' && b.s==='って')
+      join(2,'scene-tremble',{b:'ブルる',reviewSense:'струсить'});
+  }
+}
+
+export function makeSceneReviewer(byId, reviews) {
+  const superseded = [];
+  const pending = new Map();
+  for (const row of reviews) {
+    const key=row.ep+'/'+row.p;
+    if (!pending.has(key)) pending.set(key,[]);
+    pending.get(key).push(row);
+  }
+  return {
+    superseded,
+    apply(ep,p,tokens) {
+      const key=ep+'/'+p;
+      const updates=new Map();
+      for (const row of pending.get(key) || []) {
+        const matches=tokens.filter(t=>t.s===row.s);
+        const tok=matches[(row.n ?? 1)-1];
+        if (!tok || (matches.length!==1 && !row.n) || updates.has(tok) || tok.p || tok.author || tok.g)
+          throw Error('Stale or ambiguous correction '+JSON.stringify(row));
+        updates.set(tok,row);
+      }
+      pending.delete(key);
+      for (const [i,t] of tokens.entries()) {
+        if (t.p || t.author || t.g) continue;
+        const row=updates.get(t) || context(t,tokens[i-1]?.s,tokens[i+1]?.s,ep,p);
+        if (!row) continue;
+        const {d,r,b,rs,ru}=row;
+        if (d) t.d=d;
+        if (r) { t.r=r; delete t.uncertain; }
+        if (b!==undefined) { if (b) t.b=b; else delete t.b; }
+        if (rs) { if (rs.length) t.rs=rs; else delete t.rs; }
+        if (ru) t.reviewSense=ru;
+        if (!byId.has(t.d) || t.uncertain || (r && !/^[ぁ-ゖー]+$/.test(r)))
+          throw Error('Check correction '+key+' '+JSON.stringify(t));
+      }
+      const original = tokens.slice();
+      joinForms(tokens);
+      // Pause automatic cards for fragments that no longer stand alone here.
+      if (original.some((t,i)=>tokens[i]!==t)) {
+        for (const t of original) {
+          if (!t.p && !tokens.some(x=>x.s===t.s))
+            superseded.push({chapterId:'mt-'+ep,p,word:t.s});
+        }
+      }
+    },
+    finish() {
+      if (pending.size) throw Error('Unmatched scene reviews '+[...pending.keys()]);
+    }
+  };
+}

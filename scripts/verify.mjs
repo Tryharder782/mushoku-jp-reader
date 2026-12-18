@@ -1138,6 +1138,60 @@ async function main() {
       assert(studyEvidence(word,r,store)?.row,word+' '+r);
     console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
   }
+  // v21.5 — validate the complete path from the actual paragraph to review.
+  {
+    const {lookupWordCard,applyReadingReviews} = await import('../app/js/study-engine.js');
+    const ch = JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-219.json'),'utf8'));
+    const cards = new Map();
+    for (const [pIdx,s,r,b,ru] of [
+      [5,'ヶ月','かげつ',undefined,/месяцев/],
+      [15,'大幅','おおはば',undefined,/значительно/],
+      [41,'にぎにぎしている','','にぎにぎする',/сжимает и разжимает/],
+      [42,'経験者','けいけんしゃ',undefined,/человек/],
+      [52,'産めよ','うめよ','産む',/^роди$/],
+      [67,'〆られた','しめられた','締める',/завершился/]
+    ]) {
+      const para=ch.paragraphs[pIdx], tIdx=para.t.findIndex(t=>t.s===s);
+      const tok=para.t[tIdx], entry=store.getEntry(tok.d);
+      assert(!tok.p && !tok.uncertain && entry,s);
+      assert.equal(tok.b,b,s);
+      const card=lookupWordCard({tok,para,tIdx,pIdx,chapterId:ch.id,entry,id:tok.d},store);
+      assert.equal(card.reading,r,s);
+      assert.match(studyCard(card,store).ru,ru,s);
+      assert.match(analyzeWordContext({tok,para,tIdx,entry}).contextGlosses[0],ru,s);
+      cards.set(s,card);
+    }
+    assert.match(grammarHint(ch.paragraphs[52].t.find(t=>t.s==='産めよ')).note,/приказ/);
+    assert.equal(buildRubySegments('〆られた','しめられた',store.kanjiMap)[0].rt,'しめ');
+    assert.deepEqual(Object.entries(store.kanjiMap).filter(([,v])=>v.ru.includes('медведь')).map(([k])=>k),['熊']);
+    assert(Object.values(store.kanjiMap).every(v=>v.ru.length));
+    assert(!dictEntries.some(e=>e.ru?.some(g=>/см\.\)/.test(g))));
+    const occ=extractPartKanjiOccurrences(ch,{start:5,end:6},store).get('月');
+    assert.equal(occ.seenEntries.find(t=>t.surface==='ヶ月').targetReading,'げつ');
+    for (const [word,wordReading,part] of [['ヶ月','かげつ','げつ'],['１枚','いちまい','まい'],
+      ['３人','さんにん','にん'],['１階','いっかい','かい']]) {
+      const correct=alignWordReading(word,wordReading,store.kanjiMap)[0].matched;
+      assert.equal(correct,part);
+      const q={type:'transfer_reading',transferWord:word,wordReading,correct};
+      for (const ans of [part,wordReading]) assert.equal(checkReading(q,ans,store),'target');
+    }
+    for (const [s,r] of [['１人','ひとり'],['２０歳','はたち']])
+      assert.equal(alignWordReading(s,r,store.kanjiMap)[0].baseReading,null);
+    const old = new Map([['2646950',{...cards.get('にぎにぎしている'),id:'2646950',ru:'процветающий',
+      sceneSense:'',skills:{meaning:{reps:3}}}],['own',{...cards.get('大幅'),customSense:true,ru:'мой перевод'}],
+      ['part',{...cards.get('〆られた'),surface:'られた',ru:'часть'}]]);
+    const states=new Map([['月',{openReviews:[{skill:'reading',word:'ヶ月',wordReading:'かげつ',reading:'かげつ',due:1}]}]]);
+    const aliases=applyReadingReviews(old,states,store);
+    assert.equal(aliases.get('にぎにぎしている|'),'2646950');
+    assert.equal(old.get('2646950').skills.meaning.reps,3);
+    assert.match(studyCard(old.get('2646950'),store).ru,/сжимает/);
+    assert.equal(studyCard(old.get('own'),store).ru,'мой перевод');
+    assert.equal(studyCard(old.get('part'),store),null);
+    assert.equal(states.get('月').openReviews[0].reading,'げつ');
+    assert.equal(states.get('月').openReviews[0].due,1);
+    console.log('✓ v21.5 contextual forms, counters, Russian hints and legacy reviews');
+  }
+
   // v21.4 — full manual audit of mt-218 (readings, Warodai ru[0], Kuromoji splits, homographs).
   {
     const toksAt = (pNum) => ch218.paragraphs[pNum - 1].t;
@@ -1299,7 +1353,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.4') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.4 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.5') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.5 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
