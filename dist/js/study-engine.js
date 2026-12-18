@@ -177,7 +177,11 @@ export function computeAdaptiveChapterParts(chapter, kanjiMap, kanjiStates = new
   const seenInChapter = new Set();
 
   // 1. Restore validated contiguous locked parts starting at 0
-  const rawLocked = Array.isArray(savedChapterProgress?.lockedParts) ? savedChapterProgress.lockedParts : [];
+  const rawLocked = Array.isArray(savedChapterProgress?.lockedParts) ? [...savedChapterProgress.lockedParts] : [];
+  // Keep an unfinished quiz attached to exactly the paragraphs it tested.
+  const draft = options.draftSpan;
+  if (draft && draft.start === (rawLocked.at(-1)?.end ?? 0) && draft.end <= total &&
+      Number.isInteger(draft.end) && draft.end > draft.start) rawLocked.push(draft);
   let cursor = 0;
   for (const sp of rawLocked) {
     if (!sp || typeof sp.start !== 'number' || typeof sp.end !== 'number') continue;
@@ -207,7 +211,7 @@ export function computeAdaptiveChapterParts(chapter, kanjiMap, kanjiStates = new
       start: sp.start,
       end: sp.end,
       paraCount: sp.end - sp.start,
-      locked: true,
+      locked: sp !== draft,
       newKanji: partNew,
       newPracticalKanji: partNew,
       allUnknownKanji: partUnknown,
@@ -313,7 +317,46 @@ export function computeAdaptiveChapterParts(chapter, kanjiMap, kanjiStates = new
     partStart = chosenCut;
   }
 
-  return parts;
+  if (!options.adaptiveLoad || parts.length < 3) return parts;
+  // Keep saved indices stable even after a jump to a later part.
+  const protectedEnd = Math.max(0, ...Object.values(savedChapterProgress?.completed || {})
+    .map(item => item?.span?.end || 0), draft?.end || 0);
+  return mergeShortParts(parts, paragraphs, kanjiStates, targetNewKanji, protectedEnd, maxParas);
+}
+
+function partLength(paragraphs,part) {
+  let count = 0;
+  for (let i=part.start ?? 0; i<Math.min(part.end ?? paragraphs.length,paragraphs.length); i++)
+    count += [...getParagraphPlainText(paragraphs[i])].length;
+  return count;
+}
+
+// Join at most two neighbouring reading blocks. A character already in SRS
+// does not consume another slot for new material.
+function mergeShortParts(parts, paragraphs, states, target, protectedEnd, maxParas) {
+  const result = [];
+  for (let i=0; i<parts.length; i++) {
+    const left=parts[i], right=parts[i+1];
+    const combined = {...left,index:result.length};
+    if (right && !left.locked && !right.locked && left.start>=protectedEnd &&
+        partLength(paragraphs,left)<180 && right.end-left.start<=maxParas &&
+        partLength(paragraphs,{start:left.start,end:right.end})<=360 &&
+        !isSceneDividerPara(paragraphs[left.end-1]) && !isSceneDividerPara(paragraphs[right.start])) {
+      const all = [...new Set([...left.allUnknownKanji,...right.allUnknownKanji])];
+      const eligible = all.filter(ch=>{
+        const s=states.get(ch);
+        return !s?.nextReviewAt && !s?.pending;
+      });
+      if (eligible.length<=target+2) {
+        const fresh = [...new Set([...left.newKanji,...right.newKanji])];
+        Object.assign(combined,{end:right.end,paraCount:right.end-left.start,merged:true,
+          newKanji:fresh,newPracticalKanji:fresh,allUnknownKanji:all,practicalKanji:all});
+        i++;
+      }
+    }
+    result.push(combined);
+  }
+  return result;
 }
 
 /**
@@ -1840,6 +1883,8 @@ export function buildPartQuizDeck({
   }
   return {
     chapterId: chapter?.id || '',
+    partChars: part ? partLength(chapter.paragraphs,part) : 0,
+    merged: Boolean(part?.merged),
     targetKanji: targetItems.map((x) => x.ch),
     reviewKanji: reviewItems.map((x) => x.ch),
     dueSrsKanji: reviewItems.map((x) => x.ch),

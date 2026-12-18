@@ -82,6 +82,8 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
+const appVersion = 'v21.6';
+// This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
 async function logStudyEvents(newEvents) {
@@ -125,7 +127,7 @@ function downloadAnalyticsJson() {
   const now = new Date();
   const day = now.toISOString().slice(0, 10);
   const payload = {
-    appVersion: 'v21',
+    appVersion,
     exportedAt: now.toISOString(),
     summary7d: summarizeIndependentReading(studyLog, kanjiStates, { windowDays: 7, now: now.getTime() }),
     settings: { ...settings, llmKey: '' },
@@ -145,22 +147,26 @@ function downloadAnalyticsJson() {
   a.download = `mushoku-jp-analytics-${day}.json`;
   a.click();
 }
-function getDraft(mode) {
+function readDraft(mode) {
   try {
     const q = JSON.parse(localStorage.getItem(draftKey + mode));
     if (!q?.queue?.[q.idx] || q.step !== studyStep) return null;
-    if (mode === 'part') {
-      if (!q.adaptive) return null;
-      const part = currentChapterParts[currentPartIdx];
-      if (q.chapterId !== currentChapter.id || part?.start !== q.partSpan.start || part?.end !== q.partSpan.end) return null;
-    }
+    if (mode==='part' && (!q.adaptive || !q.partSpan)) return null;
     return q;
   } catch { return null; }
+}
+function getDraft(mode) {
+  const q=readDraft(mode);
+  if (!q || mode!=='part') return q;
+  const part=currentChapterParts[currentPartIdx];
+  if (q.chapterId!==currentChapter?.id || part?.start!==q.partSpan.start || part?.end!==q.partSpan.end) return null;
+  return q;
 }
 function resumeQuiz(mode) {
   const q = getDraft(mode);
   if (!q) return false;
   activeQuiz = q;
+  if (mode==='part') activeQuiz.totalParts=currentChapterParts.length;
   renderQuizModal();
   return true;
 }
@@ -234,6 +240,7 @@ function applyThemeAndTypography() {
   if ($('#set-show-rare-always')) $('#set-show-rare-always').checked = !!settings.showRareAlways;
   if ($('#set-reading-parts')) $('#set-reading-parts').checked = settings.readingMode !== 'full';
   if ($('#set-part-kanji-target')) $('#set-part-kanji-target').value = String(settings.partKanjiTarget || 11);
+  $('#set-adaptive-load').checked = settings.adaptiveLoad !== false;
   if ($('#set-review-quota')) $('#set-review-quota').value = String(Math.min(settings.reviewQuota ?? 3,3));
   if ($('#set-skip-jlpt')) $('#set-skip-jlpt').value = String(settings.testSkipJlpt ?? 0);
   if ($('#set-auto-known')) $('#set-auto-known').checked = settings.autoKnownOnQuizPass !== false;
@@ -641,7 +648,8 @@ function renderPartCheckpoint() {
         <button type="button" class="cp-mode-btn ${cpMode === 'short' ? 'active' : ''}" data-cp-mode="short">Короткий (≤7)</button>
         <button type="button" class="cp-mode-btn ${cpMode === 'full' ? 'active' : ''}" data-cp-mode="full">Полный</button>
       </div>
-      <div class="cp-sub">${cpSubText}</div>
+      <div class="cp-sub">${savedQuiz ? 'Сохранённый тест продолжится с прежними заданиями.' : cpSubText}</div>
+      ${deck.load.adaptiveLoad && !savedQuiz && !isPassed ? `<div class="muted-sm">${deck.load.merged ? 'Объединены два отрывка · ' : ''}${deck.load.partChars} зн. · ${deck.load.reviewLimit ? 'повторений до '+deck.load.reviewLimit : 'без повторений'}</div>` : ''}
       ${hasExtraBreakdown ? `
         <details class="cp-breakdown">
           <summary>Состав части: в тест ${bd.tested.length} · только встретились ${bd.seenOnly.length}${bd.unreliable.length ? ` · без надёжного задания ${bd.unreliable.length}` : ''}</summary>
@@ -761,12 +769,15 @@ function renderChapter(chapter, options = {}) {
   settings.lastChapterId = chapter.id;
   saveSettings(settings);
 
+  const draft = readDraft('part');
   currentChapterParts = computeAdaptiveChapterParts(
     chapter,
     dict.kanjiMap,
     kanjiStates,
     partProgressMap[chapter.id] || null,
     {
+      adaptiveLoad: settings.adaptiveLoad !== false,
+      draftSpan: draft?.chapterId === chapter.id ? draft.partSpan : null,
       targetNewKanji: Number(settings.partKanjiTarget || 11),
       skipJlpt: Number(settings.testSkipJlpt ?? 0)
     }
@@ -2034,6 +2045,11 @@ function closeQuizModal() {
   }
 }
 
+function quizConditions(quiz) {
+  return {version:appVersion,quizId:quiz.startedAt,...quiz.load,reviewCount:quiz.reviewCount,
+    partStart:quiz.partSpan?.start,partEnd:quiz.partSpan?.end};
+}
+
 function buildPartActiveQuizObj(deck, part, partIdx, { checkpointMode, title } = {}) {
   const stats = {};
   for (const ch of deck.targetKanji || []) {
@@ -2044,6 +2060,7 @@ function buildPartActiveQuizObj(deck, part, partIdx, { checkpointMode, title } =
   }
   return {
     mode: 'part',
+    load: deck.load,
     adaptive: true,
     startedAt: Date.now(),
     deferred: deck.deferred || [],
@@ -2182,6 +2199,10 @@ async function finishQuiz() {
   await saveSettings(settings);
   await logStudyEvents([makeStudyEvent({
     kind: 'quiz_finish',
+    ...quizConditions(activeQuiz),
+    mainCount: activeQuiz.queue.filter(q=>!q.isRetry && q.answered).length,
+    retryCount: activeQuiz.queue.filter(q=>q.isRetry && q.answered).length,
+    durationMs: activeQuiz.startedAt ? Math.max(0,now-activeQuiz.startedAt) : undefined,
     chapterId: activeQuiz.chapterId || '',
     partIdx: activeQuiz.partIdx,
     mode: activeQuiz.checkpointMode || activeQuiz.mode,
@@ -2573,6 +2594,8 @@ function renderQuizModal() {
       const ms = q.shownAt ? Date.now() - q.shownAt : undefined;
       logStudyEvents([makeStudyEvent({
         kind: 'quiz_answer',
+        ...quizConditions(activeQuiz),
+        quizSource: q.source,
         chapterId: activeQuiz.chapterId || '',
         partIdx: activeQuiz.partIdx,
         mode: activeQuiz.checkpointMode || activeQuiz.mode,
@@ -2593,7 +2616,7 @@ function renderQuizModal() {
           activeQuiz.compoundStats.answered++;
           if (q.isCorrect && !q.assisted) activeQuiz.compoundStats.clean++;
         }
-        if (!q.assisted && !q.isCorrect && !q.partial) activeQuiz.queue.push({...q, answered:false,
+        if (!q.assisted && !q.isCorrect && !q.partial) activeQuiz.queue.push({...q, shownAt:0, answered:false,
           revealed:false, unknown:false, alternate:false, typedAnswer:'', isCorrect:null, isRetry:true});
       }
       renderQuizModal();
@@ -3780,6 +3803,11 @@ function wireEvents() {
       if (currentChapter) renderChapter(currentChapter, { partIdx: currentPartIdx, resetScroll: false });
     };
   }
+  $('#set-adaptive-load').onchange = (e) => {
+    settings.adaptiveLoad = e.target.checked;
+    saveSettings(settings);
+    if (currentChapter) renderChapter(currentChapter, {partIdx:currentPartIdx,resetScroll:false});
+  };
   if ($('#set-review-quota')) {
     $('#set-review-quota').onchange = (e) => {
       settings.reviewQuota = Number(e.target.value);

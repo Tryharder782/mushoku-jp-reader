@@ -1138,6 +1138,67 @@ async function main() {
       assert(studyEvidence(word,r,store)?.row,word+' '+r);
     console.log('✓ v21.3 contextual readings, exact sources and saved reviews');
   }
+  // v21.6 — the ceiling applies to both modes but never changes independent SRS.
+  {
+    assert.equal(DEFAULT_SETTINGS.adaptiveLoad,true);
+    const samples = [...'空山川火土水'];
+    const toy = {paragraphs:samples.map(s=>({t:[{s:s.repeat(25)}]}))};
+    const opts = {adaptiveLoad:true,targetNewKanji:1,minParas:1,maxParas:1,lookahead:0};
+    const split = (progress=null, extra={}, chapter=toy) =>
+      computeAdaptiveChapterParts(chapter,store.kanjiMap,new Map(),progress,{...opts,maxParas:3,...extra});
+    const original = split(null,{adaptiveLoad:false});
+    const joined = split();
+    assert(joined.length<original.length && joined[0].merged);
+    assert.equal(joined[0].start,0);
+    assert.equal(joined[0].end,2);
+    assert.deepEqual(joined[0].newKanji,['空','山']);
+    const saved = {lockedParts:[{start:0,end:1}]};
+    const frozen = split(saved,{draftSpan:{start:1,end:2}});
+    assert.deepEqual(frozen.slice(0,2).map(p=>[p.start,p.end]),[[0,1],[1,2]]);
+    assert.equal(saved.lockedParts.length,1);
+    assert(frozen[0].locked && !frozen[1].locked);
+    assert(!split(null,{maxParas:1}).some(part=>part.merged));
+    assert(!split(null,{}, {paragraphs:['空山','川火','土水','星海'].map(s=>({t:[{s}]}))})[0].merged);
+    assert(!split(null,{}, {paragraphs:['空'.repeat(180),'山','川','火'].map(s=>({t:[{s}]}))})[0].merged);
+    for (const parts of [joined,original,frozen]) {
+      for (let i=0;i<parts.length;i++) {
+        assert.equal(parts[i].index,i);
+        assert.equal(parts[i].start,parts[i-1]?.end ?? 0);
+      }
+      assert.equal(parts.at(-1).end,samples.length);
+    }
+    const reviewKanji=samples.slice(0,3);
+    const minimal = {targetKanji:[],reviewKanji,questions:reviewKanji.map(ch=>({
+      ch,transferWord:ch,type:'transfer_reading',source:'srs',fromNovel:true,correct:'あ'
+    }))};
+    for (const checkpointMode of ['short','full']) {
+      const make=(partChars,reviewQuota,adaptiveLoad=true)=>checkpointSession(
+        {...minimal,partChars},{checkpointMode,reviewQuota,adaptiveLoad});
+      for(const [size,limit] of [[70,1],[199,1],[200,2],[349,2],[350,3],[660,3]]) {
+        const test=make(size,6);
+        assert.equal(test.reviewKanji.length,limit);
+        assert.equal(test.load.reviewLimit,limit);
+        assert.equal(test.questions.length,limit);
+        assert.equal(make(size,0).questions.length,0);
+        assert.equal(make(size,1).questions.length,1);
+      }
+      assert.equal(make(90,3,false).questions.length,3);
+      const dense=checkpointSession({...minimal,partChars:500,targetKanji:[...'一二三四五六七八九十百千万億']},
+        {adaptiveLoad:true,checkpointMode,reviewQuota:3});
+      assert.equal(dense.reviewKanji.length,1);
+    }
+    const event = makeStudyEvent({kind:'quiz_finish',version:'v21.6',quizId:42,partStart:0,partEnd:2,
+      adaptiveLoad:true,merged:true,partChars:160,reviewCeiling:3,reviewLimit:1,reviewCount:0,
+      mainCount:5,retryCount:2,ms:240000,durationMs:240000});
+    assert.equal(event.reviewCount,0);
+    assert.equal(event.partStart,0);
+    assert.equal(event.reviewLimit,1);
+    assert.equal(event.durationMs,240000);
+    assert.equal(event.ms,180000);
+    assert(event.merged && event.adaptiveLoad && event.partChars===160);
+    console.log('✓ v21.6 adaptive boundaries, saved spans, manual limits and quiz telemetry');
+  }
+
   // v21.5 — validate the complete path from the actual paragraph to review.
   {
     const {lookupWordCard,applyReadingReviews} = await import('../app/js/study-engine.js');
@@ -1353,7 +1414,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.5') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.5 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.6') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.6 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

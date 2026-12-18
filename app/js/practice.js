@@ -387,6 +387,19 @@ function classifyPartTargets(deck, testedList = []) {
   return { tested, seenOnly, unreliable };
 }
 
+// The configured quota remains a ceiling, including zero. No limits on the
+// separate dictionary review screen are changed here.
+export function checkpointLoad(deck, settings = {}) {
+  const partChars = deck.partChars || 0;
+  const adaptiveLoad = !!settings.adaptiveLoad && partChars>0;
+  const reviewCeiling = Math.min(3,Math.max(0,Math.floor(Number(settings.reviewQuota ?? 3)) || 0));
+  const dense = deck.targetKanji.length >= 14;
+  const sizeLimit = !adaptiveLoad ? 3 : partChars < 200 ? 1 : partChars < 350 ? 2 : 3;
+  const densityLimit = dense ? (adaptiveLoad ? 1 : settings.checkpointMode==='short' ? 3 : 2) : 3;
+  return {adaptiveLoad,partChars,merged:!!deck.merged,reviewCeiling,
+    reviewLimit:Math.min(reviewCeiling,sizeLimit,densityLimit)};
+}
+
 // A checkpoint prioritizes new material. The separate SRS screen keeps its size limit.
 function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 0) {
   const now = Number(settings.now) || Date.now();
@@ -465,7 +478,7 @@ function shortCheckpointSession(deck, settings = {}, states = new Map(), step = 
   if (readings.length < 3 && remaining.size > 0) tryPickReading(true);
 
   const reviews = [];
-  const quota = Math.max(0, Math.min(settings.reviewQuota ?? 3, 3));
+  const quota = deck.load.reviewLimit;
   for (const ch of deck.reviewKanji || []) {
     if (reviews.length >= quota) break;
     if (usedChars.has(ch)) continue;
@@ -579,6 +592,7 @@ export function extendedPartSession(deck, settings = {}, states = new Map(), ste
 }
 
 export function checkpointSession(deck, settings = {}, states = new Map(), step = 0) {
+  deck = {...deck,load:checkpointLoad(deck,settings)};
   if (settings?.checkpointMode === 'short') {
     return shortCheckpointSession(deck, settings, states, step);
   }
@@ -623,7 +637,7 @@ export function checkpointSession(deck, settings = {}, states = new Map(), step 
 
   const reserved = new Set(deck.targetKanji);
   for (const q of [...readings,...meanings]) for (const c of q.word || q.transferWord) reserved.add(c);
-  const quota = Math.min(settings.reviewQuota ?? 3, n >= 14 ? 2 : 3);
+  const quota = deck.load.reviewLimit;
   for (const ch of deck.reviewKanji) {
     if (reviews.length >= quota) break;
     const s = states.get(ch);
@@ -877,6 +891,8 @@ export function makeStudyEvent(fields = {}, now = Date.now()) {
   const ev = { ts, day, kind: fields.kind || 'unknown' };
   const keys = [
     'chapterId', 'partIdx', 'mode', 'word', 'reading', 'kanji', 'skill',
+    'version', 'quizId', 'adaptiveLoad', 'partChars', 'merged', 'reviewCeiling', 'reviewLimit',
+    'reviewCount', 'mainCount', 'retryCount', 'partStart', 'partEnd', 'quizSource', 'durationMs',
     'sourceOrigin', 'firstExposure', 'isReturn', 'isRetry', 'assisted', 'disputed', 'result', 'score', 'causes'
   ];
   for (const k of keys) {

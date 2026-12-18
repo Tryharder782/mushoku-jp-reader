@@ -241,7 +241,11 @@
               </select>
             </div>
             <div class="setting-field">
-              <label>Повторений из прошлых частей и глав в тесте:</label>
+              <label><input type="checkbox" id="set-adaptive-load" /> Адаптивная нагрузка</label>
+              <div class="muted-sm">Короткие отрывки объединяются, если новых кандзи немного. До 199 знаков — максимум один вопрос на повторение, от 200 до 349 — два, дальше — три. При 14 и более новых кандзи — один. Меньший лимит ниже имеет приоритет.</div>
+            </div>
+            <div class="setting-field">
+              <label for="set-review-quota">Максимум повторений из прошлых частей и глав</label>
               <select id="set-review-quota">
                 <option value="0">Без повторений</option>
                 <option value="1">До 1 кандзи</option>
