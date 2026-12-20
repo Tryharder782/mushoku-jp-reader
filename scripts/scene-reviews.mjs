@@ -37,6 +37,7 @@ const birth = {
 };
 
 function context(t,prev,next,ep,p) {
+  if (t.d==='1289070' && t.s==='今回' && t.r==='こんかい') return {ru:'на этот раз, в этот раз'};
   if (numbers.has(t.s)) return numbers.get(t.s);
   if (t.s==='家' && t.r==='か') {
     if (['ラトレイア','グレイラット','グリモル','伯爵','侯爵'].includes(prev))

@@ -108,6 +108,22 @@ export function occurrenceCounts(history,tok,entry,chapterId,p,t) {
 }
 
 // A list narrowed by grammar is still ambiguous when several options remain.
+// Reading-only aid. Never feed these alternatives into cards or scoring.
+export function readingPreview(ctx,entry,tok,para,tIdx) {
+  if (selectedSense(ctx,entry)) return null;
+  const rows=(entry?.ru || []).map(raw=>{
+    const text=formatRuGloss(raw).replace(/^\d+[.)]\s*/,'').trim();
+    if (!/[а-яё]/i.test(text.replace(/\([^)]*\)/g,'')) || /^(?:\(?см\.|ср\.)/i.test(text)) return null;
+    return {raw,text};
+  }).filter(Boolean);
+  const next=para?.t?.[tIdx+1];
+  const verb=!tok?.uncertain && (next?.b==='する' || /^(?:する|した|して|される|された|します|しない)$/.test(next?.s || ''));
+  const candidates=verb ? rows.filter(r=>/^\s*(?:\d+[.)]\s*)?\{[～~]する\}/.test(r.raw)) : [];
+  if (candidates.length===1) return {label:'Вероятный смысл по форме',lines:[candidates[0].text.replace(/^〜する:\s*/,'')]};
+  const lines=[...new Set(rows.map(r=>r.text))].slice(0,3);
+  return lines.length ? {label:'По словарю · смысл зависит от контекста',lines} : null;
+}
+
 export function selectedSense(ctx,entry) {
   const choices=ctx?.contextGlosses?.length ? ctx.contextGlosses : entry?.ru;
   if (choices?.length!==1) return '';

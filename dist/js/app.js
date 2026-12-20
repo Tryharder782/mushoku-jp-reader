@@ -53,7 +53,7 @@ import {
 import {
   formatRuGloss,
   formatRuGlossHtml,
-  analyzeWordContext, occurrenceCounts, selectedSense, lookupPosition, priorLookups, readingHelp,
+  analyzeWordContext, occurrenceCounts, selectedSense, readingPreview, lookupPosition, priorLookups, readingHelp,
   analyzeKanjiContext
 } from './context-helper.js';
 
@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const appVersion = 'v21.8';
+const appVersion = 'v21.9';
 // This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
@@ -350,18 +350,22 @@ function displayCard(card) {
   return {...card, ru:studyCard(card,dict)?.ru || ''};
 }
 
-function renderWordGlossesHtml(entry, surface, ctxAnalysis = null) {
+function renderWordGlossesHtml(entry, surface, ctxAnalysis = null, preview = null) {
   if (!entry) return '';
   if (ctxAnalysis) {
     const meaning=selectedSense(ctxAnalysis,entry);
-    const other=(entry.ru || []).filter(g=>formatRuGloss(g)!==meaning);
+    const other=(entry.ru || []).filter(g=>formatRuGloss(g)!==meaning &&
+      !preview?.lines.includes(formatRuGloss(g).replace(/^\d+[.)]\s*/,'').trim()));
+    const fallback=preview ? '<div class="ctx-meaning-box reading-preview"><div class="ctx-meaning-label">'+
+      esc(preview.label)+'</div>'+preview.lines.map(line=>'<div>'+esc(line)+'</div>').join('')+'</div>'
+      : '<div class="muted-sm">Нет надёжного перевода</div>';
     return (meaning ? '<div class="ctx-meaning-box"><div class="ctx-meaning-label">'+
       (ctxAnalysis.contextGlosses.length ? 'В этой фразе' : 'Словарное значение')+
-      '</div>'+esc(meaning)+'</div>' : '<div class="muted-sm">Значение в этой фразе не уточнено</div>')+
+      '</div>'+esc(meaning)+'</div>' : fallback)+
       (ctxAnalysis.diffNote ? '<div class="diff-alert">'+esc(ctxAnalysis.diffNote)+'</div>' : '')+
       (other.length ? '<details class="grammar-mini"><summary>Словарные варианты · '+other.length+
         '</summary><ul class="gloss-list">'+other.map(g=>'<li>'+formatRuGlossHtml(g,esc)+'</li>').join('')+'</ul></details>' : '')+
-      (!meaning && !other.length ? renderWordGlossesHtml(entry,surface) : '');
+      (!meaning && !preview && !other.length ? renderWordGlossesHtml(entry,surface) : '');
   }
   if (entry.ru?.length) return '<ul class="gloss-list">'+entry.ru.map(g=>'<li>'+formatRuGlossHtml(g,esc)+'</li>').join('')+'</ul>';
   const hint = buildKanjiMeaningHint(entry.k?.[0] || surface);
@@ -1671,7 +1675,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
 
 
   if (entry) {
-    meaningHtml += renderWordGlossesHtml(entry, dispKanji, ctxAnalysis);
+    meaningHtml += renderWordGlossesHtml(entry, dispKanji, ctxAnalysis, readingPreview(ctxAnalysis,entry,tok,para,tIdx));
   } else if (!gl && !idiom) {
     const hint = buildKanjiMeaningHint(tok.s);
     meaningHtml += hint
@@ -3214,11 +3218,12 @@ function getSceneProbeInlineGloss(tok, para, tIdx) {
   }
   const ctx = entry ? analyzeWordContext({ tok, entry, para, tIdx, glossary: gl }) : null;
   const mean = tok.reviewSense || gl?.meaning_ru || selectedSense(ctx,entry)
-    || 'Значение в этой фразе не уточнено';
+    || '';
+  const preview = !mean && readingPreview(ctx,entry,tok,para,tIdx);
   return {
     surface: tok.s,
     reading: tok.uncertain ? '' : tok.r || (!tok.b && entry?.r) || '',
-    meaning: String(mean).split(/[;；]/)[0].trim().slice(0, 140)
+    meaning: mean || (preview ? preview.label+' · '+preview.lines.join(' / ') : 'Нет надёжного перевода')
   };
 }
 

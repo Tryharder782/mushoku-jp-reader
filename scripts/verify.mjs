@@ -1203,6 +1203,36 @@ async function main() {
 
   // v21.7 — compare every indexed position against an independent scan.
   {
+    const {readingPreview,selectedSense:pick}=await import('../app/js/context-helper.js');
+    const counts={all:[0,0,0,0],second:[0,0,0,0]};
+    let reviewed=0;
+    for (const {id} of manifest.chapters) {
+      const {paragraphs}=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters',id+'.json'),'utf8'));
+      for (const [pIdx,para] of paragraphs.entries()) for (const [tIdx,tok] of para.t.entries()) {
+        const entry=store.getEntry(tok.d);
+        if (!entry || tok.p || store.getGlossary(tok.g||tok.s) || !/[一-龯]/u.test(tok.s)) continue;
+        const ctx=analyzeWordContext({tok,entry,para,tIdx,idiom:tok.idm===undefined?null:store.getIdiom(tok.idm)});
+        const sense=pick(ctx,entry);
+        const preview=readingPreview(ctx,entry,tok,para,tIdx);
+        if (['1281170','1532710','1473210','1226620'].includes(tok.d)) {
+          assert.ok(tok.reviewSense && sense===tok.reviewSense && !preview,id+' '+pIdx+' '+tok.s);
+          reviewed++;
+          if(id==='mt-219'&&pIdx===49) assert.match(sense,/колебаться/);
+          if(id==='mt-233'&&pIdx===228) assert.match(sense,/заблудиться/);
+        }
+        const bucket=sense?0:!preview?3:preview.label.startsWith('Вероятный')?1:2;
+        counts.all[bucket]++;
+        if (id==='mt-219') counts.second[bucket]++;
+      }
+    }
+    assert.equal(reviewed,54);
+    assert.equal(counts.second[3],0,'No missing reading glosses on linked kanji words in mt-219');
+    const ambiguous={ru:['отказ','{～する} отказывать']};
+    assert.deepEqual(readingPreview(null,ambiguous,{}, {t:[{},{s:'された'}]},0).lines,['отказывать']);
+    assert.equal(pick(null,ambiguous),'');
+    assert.equal(readingPreview(null,{ru:['(см.) けいけんか','(разг.)']}),null);
+    assert.deepEqual(readingPreview(null,{ru:['1) один','2) два','3) три','4) четыре']}).lines,['один','два','три']);
+    console.log('v21.9 selected / likely / dictionary / unavailable',counts);
     const {occurrenceCounts,selectedSense}=await import('../app/js/context-helper.js');
     const {lookupWordCard}=await import('../app/js/study-engine.js');
     const positions=readGzipJson(path.join(DIST,'data/word-positions.json.gz'));
@@ -1550,7 +1580,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.8') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.8 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.9') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.9 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

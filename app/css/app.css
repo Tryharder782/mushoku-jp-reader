@@ -704,6 +704,9 @@ html[data-theme="paper"] .badge.reg-onomatopoeia { color: #0f766e; }
   color: var(--accent);
   margin-bottom: 4px;
 }
+.ctx-meaning-box.reading-preview { background: var(--surface-2); border-color: var(--border); overflow-wrap: anywhere; }
+.reading-preview .ctx-meaning-label { color: var(--text-muted); text-transform: none; font-size: 13px; }
+.reading-preview div + div + div { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
 .ctx-meaning-box .gloss-list { margin: 4px 0 0; }
 .general-meaning-label {
   font-size: 11.5px;
