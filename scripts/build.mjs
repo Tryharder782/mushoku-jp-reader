@@ -1558,6 +1558,8 @@ async function main() {
 
   const manifestChapters = [];
   const dictById = new Map(dictEntries.map((e) => [e.id, e]));
+  const idiomRejects = readJson(path.join(SOURCES, 'idiom-rejects.json'));
+  let rejectedIdioms = 0;
   const reviewer = makeSceneReviewer(dictById, [218,219,234].flatMap(start =>
     readJson(path.join(SOURCES, `review-${start}.json`))), compounds);
   const seenAdvKanji = new Set(); // non-basic kanji (N3–N1 and non-JLPT, excluding N5/N4)
@@ -1576,6 +1578,24 @@ async function main() {
       totalChars += rawP.text.length;
       const built = mergeAndBuildParagraph(rawP, kParas[idx]);
       reviewer.apply(ch.ep, idx, built.t);
+      // The pattern matched, but the sentence uses the words literally or in another expression.
+      for (const row of idiomRejects.filter(r => r.ep === ch.ep && r.p === idx)) {
+        const hits = (built.idioms || []).filter(x => x.expr === row.expr);
+        if (!hits.length) throw Error('Stale idiom reject ' + JSON.stringify(row));
+        for (const t of built.t) if (hits.some(x => x.idiomIdx === t.idm)) delete t.idm;
+        built.idioms = built.idioms.filter(x => !hits.includes(x));
+        if (!built.idioms.length) delete built.idioms;
+        rejectedIdioms++;
+      }
+      // A word inside a set expression shows the expression, not its literal gloss.
+      for (const hit of built.idioms || []) {
+        const idiom = idiomsDb[hit.idiomIdx];
+        if (!hit.curated || !idiom?.meaning_ru || hit.expr.startsWith('〜')) continue;
+        const span = built.t.filter(t => t.idm === hit.idiomIdx);
+        if (span.length < 2) continue;
+        for (const t of span) if (t.d && hasKanji(t.s) && !t.reviewSense && !t.hint && !t.g && !t.author)
+          t.hint = hit.expr + ' · ' + idiom.meaning_ru;
+      }
       if (built.t.map(t=>t.s).join('') !== rawP.text) throw Error('Text changed in '+ch.ep+' ¶'+idx);
       outParas.push(built);
 
@@ -1680,6 +1700,7 @@ async function main() {
     return idx;
   };
 
+  if (rejectedIdioms !== idiomRejects.length) throw Error('Unmatched idiom rejects');
   reviewer.finish();
   const reviewed = [];
   const joined = new Set(compounds.map(c => c.s));

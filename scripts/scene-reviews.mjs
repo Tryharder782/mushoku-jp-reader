@@ -165,6 +165,7 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
         const {d,r,b,rs,ru,hint}=row;
         // Part of a longer expression: shown while reading, never used as a test answer.
         if (hint) { t.hint=hint; delete t.reviewSense; }
+        if (row.pause) superseded.push({chapterId:'mt-'+ep,p,word:t.s});
         if (d) t.d=d;
         if (r) { t.r=r; delete t.uncertain; }
         if (b!==undefined) { if (b) t.b=b; else delete t.b; }

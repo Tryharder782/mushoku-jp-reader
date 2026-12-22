@@ -541,6 +541,7 @@ async function main() {
     part: adaptParts[1],
     dict: store,
     kanjiStates: reviewStatesP2,
+    now: 2 * 86400000, // two days after the pass above
     settings: { testSkipJlpt: 0, reviewQuota: 6 },
     studyStep: 2
   });
@@ -554,6 +555,7 @@ async function main() {
     part: parts219[0],
     dict: store,
     kanjiStates: crossStates,
+    now: 2 * 86400000, // two days after the pass above
     settings: { testSkipJlpt: 0, reviewQuota: 6 },
     studyStep: 2
   });
@@ -1225,10 +1227,101 @@ async function main() {
       assert(!lookupWordCard(args,store)?.ru,'Phrase hint became an answer: '+tok.s);
     }
     assert(hints>30);
+    const hair=paragraphs[191], at=hair.t.findIndex(t=>t.s==='後ろ髪');
+    const saved=lookupWordCard({id:hair.t[at].d,tok:hair.t[at],entry:store.getEntry(hair.t[at].d),para:hair,tIdx:at,pIdx:191,chapterId:'mt-219'},store);
+    assert(saved.phraseHint && studyCard(saved,store).ru==='' && studyCard(saved,store).reading==='うしろがみ');
     const paused=store.novelHistory.superseded;
     assert(paused.some(o=>o.chapterId==='mt-219' && o.p===114 && o.word==='藪'));
     assert(!paused.some(o=>o.word==='冒険'),'Transparent parts stay in study');
     console.log('✓ v21.10 joined words, phrase hints and paused fragments',compounds.length,hints);
+  }
+
+  // v21.11 — opened words wait a day, fresh misses lead, the checkpoint is bounded.
+  {
+    const {openedReviewState,nextStudyDay,openedRecently,noteOpened,viewedPostponed,postponedToSave,CHECKPOINT_MAX}=await import('../app/js/practice.js');
+    const now=new Date(2026,11,22,13,0).getTime(), hour=3600000, day=24*hour;
+    assert.equal(nextStudyDay(now),new Date(2026,11,23,4,0).getTime());
+    assert.equal(nextStudyDay(new Date(2026,11,23,1,0).getTime()),new Date(2026,11,23,9,0).getTime());
+    const plain=checkpointSession(deckP1,{checkpointMode:'full',now},new Map(),0);
+    assert(plain.questions.length<=CHECKPOINT_MAX && plain.questions.length>=5);
+    assert.deepEqual(plain.postponed,[]);
+    assert(plain.targetKanji.every(c=>plain.questions.some(q=>q.targets?.includes(c) || q.ch===c)));
+
+    const hints={x:{surface:'魔法大学',form:'魔法大学',count:1,last:now-hour}};
+    assert(openedRecently({hints},'魔法大学',now) && !openedRecently({hints},'魔法大学',now+12*hour) && !openedRecently({hints},'大学',now));
+    const marks={};
+    noteOpened(marks,['城塞'],now);
+    assert(openedRecently(marks,'城塞',now+11*hour) && !openedRecently(marks,'城塞',now+12*hour));
+    noteOpened(marks,['夢'],now+13*hour);
+    assert.deepEqual(Object.keys(marks.openedWords),['夢']);
+    const cut=checkpointSession(deckP1,{checkpointMode:'full',now,hints},new Map(),0);
+    assert.deepEqual(new Set(cut.postponed.map(x=>x.ch)),new Set('魔法大学'));
+    assert.equal(cut.postponed.filter(x=>x.review).length,1,'One word, one task');
+    assert(cut.questions.every(q=>![...'魔法大学'].some(c=>q.targets?.includes(c) || q.ch===c)));
+    assert(!cut.targetKanji.some(c=>'魔法大学'.includes(c)));
+    // The other session kinds keep their previous rules.
+    assert.equal(checkpointSession(deckP1,{checkpointMode:'short',now,hints},new Map(),0).postponed,undefined);
+
+    assert.deepEqual(checkpointSession(deckP1,{checkpointMode:'full',now,recentAnswers:{'k:魔':now+hour}},new Map(),0).postponed,[]);
+    assert.equal(postponedToSave(cut.postponed,new Map()).length,4);
+    assert.equal(postponedToSave(cut.postponed,new Map([['法',{status:'known'}]])).length,0,'A compound is never split');
+    assert.equal(postponedToSave(cut.postponed,new Map([['魔',{status:'learning',openReviews:[{}]}]])).length,0);
+    const two=[{t:[{s:'魔法大学'}]},{t:[{s:'魔法大学'}]}];
+    assert.equal(viewedPostponed(cut.postponed,two,{start:0,end:2},{1:true})[0].review.partSource.p,1);
+    assert.equal(viewedPostponed(cut.postponed,two,{start:0,end:2},{}).length,0);
+    // The next day the same word comes back exactly, answered without help.
+    const states=new Map(cut.postponed.map(item=>[item.ch,{ch:item.ch,status:'learning',
+      ...openedReviewState(item,{chapterId:ch218.id,partStart:adaptParts[0].start,now})}]));
+    const deckAt=at=>buildPartQuizDeck({chapter:ch218,part:adaptParts[1],dict:store,kanjiStates:states,now:at,
+      settings:{checkpointOnly:true,reviewQuota:6,readScope:new Map([[ch218.id,new Set(Array.from({length:adaptParts[1].end},(_,i)=>i))]])}});
+    assert.deepEqual(deckAt(now+hour).reviewKanji,[]);
+    assert(!buildPartQuizDeck({chapter:ch218,part:adaptParts[0],dict:store,kanjiStates:states,now:now+day,
+      settings:{checkpointOnly:true}}).targetKanji.some(c=>'魔法大学'.includes(c)),'Retaking the part must not duplicate a waiting word');
+    const next=checkpointSession(deckAt(now+day),{checkpointMode:'full',now:now+day,hints},states,1);
+    const again=next.questions.filter(q=>q.source==='srs' && q.exactRetry);
+    assert.equal(again.length,1);
+    assert.equal(again[0].transferWord,'魔法大学');
+    assert.equal(again[0].correct,'まほうだいがく');
+    const owner=again[0].ch;
+    const passed=scheduleCheckpoint(states.get(owner),checkpointObservations([{...again[0],answered:true,isCorrect:true}],owner),
+      {studyStep:2,now:now+day}).updated;
+    assert.deepEqual(passed.openReviews,[]);
+    assert(!passed.pending);
+
+    // Order: fresh misses before a week-old backlog, which returns only with its text.
+    const old=new Map(), at=now+day;
+    const inPart=new Set(ch218.paragraphs.slice(adaptParts[1].start,adaptParts[1].end).flatMap(p=>[...p.t.map(t=>t.s).join('')]));
+    for (const c of deckP1.targetKanji) old.set(c,{ch:c,status:'learning',lapses:9,reps:1,firstChapterId:ch218.id,
+      firstPartStart:adaptParts[0].start,nextReviewAt:at-8*day,updatedAt:at-9*day});
+    const back=buildPartQuizDeck({chapter:ch218,part:adaptParts[1],dict:store,kanjiStates:old,now:at,settings:{checkpointOnly:true,reviewQuota:6}});
+    assert(back.reviewKanji.every(c=>inPart.has(c)),'Backlog is not forced');
+    const away=deckP1.targetKanji.find(c=>!inPart.has(c));
+    old.set(away,{...old.get(away),nextReviewAt:at-hour});
+    assert(buildPartQuizDeck({chapter:ch218,part:adaptParts[1],dict:store,kanjiStates:old,now:at,
+      settings:{checkpointOnly:true,reviewQuota:6}}).reviewKanji.includes(away));
+
+    const {readingPreview,selectedSense:pick}=await import('../app/js/context-helper.js');
+    for (const [id,re] of [['1419950',/этап/],['1241750',/логик/],['1310450',/содержание/]]) {
+      const e=store.getEntry(id);
+      assert.match(pick(null,e) || readingPreview(null,e).lines[0],re);
+    }
+    const p219=computeAdaptiveChapterParts(ch219,kanjiPayload.kanji,new Map(),null,{targetNewKanji:11,skipJlpt:0});
+    for (const part of p219) {
+      const toks=ch219.paragraphs.slice(part.start,part.end).flatMap(p=>p.t);
+      const hinted=new Set(toks.filter(t=>t.hint).map(t=>t.s));
+      for (const t of toks) if (!t.hint) hinted.delete(t.s);
+      if (!hinted.size) continue;
+      const deck=buildPartQuizDeck({chapter:ch219,part,dict:store,kanjiStates:new Map(),settings:{checkpointOnly:true,reviewQuota:0}});
+      assert(!deck.questions.some(q=>q.type==='meaning' && hinted.has(q.transferWord)),'Literal meaning asked: '+[...hinted]);
+    }
+    const {paragraphs}=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-219.json'),'utf8'));
+    for (const r of JSON.parse(fs.readFileSync(path.join(ROOT,'sources/idiom-rejects.json'),'utf8'))) {
+      const para=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-'+r.ep+'.json'),'utf8')).paragraphs[r.p];
+      assert(!para.idioms?.some(x=>x.expr===r.expr) && !para.t.some(t=>t.hint?.startsWith(r.expr+' ·')),'Rejected idiom '+r.expr);
+    }
+    assert.match(paragraphs[191].t.find(t=>t.s==='後ろ髪').hint,/тяжёлым сердцем/);
+    assert(store.novelHistory.superseded.some(o=>o.p===191 && o.word==='後ろ髪'));
+    console.log('✓ v21.11 opened words tomorrow, fresh misses first, bounded checkpoint, idiom hints');
   }
 
   // v21.7 — compare every indexed position against an independent scan.
@@ -1610,7 +1703,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.10') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.9 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.11') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.11 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

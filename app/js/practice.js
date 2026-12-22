@@ -40,6 +40,59 @@ export function blockedUntil(settings, word) {
     ...[...String(word || '')].map(ch => Number(settings.recentAnswers?.['k:' + ch] || 0)));
 }
 
+// A reading opened today says nothing about recall today. Checkpoints ask it tomorrow.
+const OPENED_WINDOW = 12 * 3600000;
+export function noteOpened(settings, words, now = Date.now()) {
+  const opened = settings.openedWords ||= {};
+  for (const w of Object.keys(opened)) if (now - opened[w] >= OPENED_WINDOW) delete opened[w];
+  for (const w of words) if (w) opened[w] = now;
+}
+
+// Only the word itself counts: 別人 says nothing about 人 read as ひと.
+export function openedRecently(settings, word, now = Date.now()) {
+  return Number(settings.recentAnswers?.['w:'+word] || 0) > now ||
+    now - (settings.openedWords?.[word] || 0) < OPENED_WINDOW ||
+    Object.values(settings.hints || {}).some(h => h?.surface && now - (h.last || 0) < OPENED_WINDOW &&
+      (h.surface === word || h.form === word));
+}
+
+// Bind opened words to a paragraph that was really viewed. Unseen words stay new.
+export function viewedPostponed(items = [], paragraphs = [], part, read = {}) {
+  return items.map(item => {
+    for (let p=part.start; p<part.end; p++) {
+      if (!read[p] || !paragraphs[p]?.t.some(t=>t.s.includes(item.word))) continue;
+      const source = item.review?.partSource;
+      return source ? {...item,review:{...item.review,partSource:{...source,p}}} : item;
+    }
+    return null;
+  }).filter(Boolean);
+}
+
+// A compound is stored whole or not at all, and never over existing tasks.
+export function postponedToSave(items = [], states = new Map()) {
+  const free = ch => {
+    const st = states.get(ch);
+    return !st || (st.status === 'learning' && !st.openReviews?.length && (!st.nextReviewAt || st.pending));
+  };
+  const blocked = new Set(items.filter(x=>!free(x.ch)).map(x=>x.word));
+  return items.filter(x=>!blocked.has(x.word));
+}
+
+// The next local morning, but never sooner than eight hours.
+export function nextStudyDay(now = Date.now()) {
+  const d = new Date(now);
+  d.setHours(4,0,0,0);
+  if (d.getTime() <= now) d.setDate(d.getDate()+1);
+  return Math.max(d.getTime(), now + 8*3600000);
+}
+
+// An opened word waits as an exact reading task. A compound is counted once, on its first target.
+export function openedReviewState(item, {chapterId, partStart, now = Date.now()}) {
+  const due = nextStudyDay(now);
+  return {pending:true,openedOn:now,firstChapterId:chapterId,firstPartStart:partStart,nextReviewStep:null,nextReviewAt:due,
+    openReviews:item.review ? [{...item.review,due}] : []};
+}
+
 export function remember(settings, word, ch, now = Date.now()) {
   const recent = settings.recentAnswers ||= {};
   for (const key of Object.keys(recent)) if (recent[key] <= now) delete recent[key];
@@ -391,12 +444,13 @@ function classifyPartTargets(deck, testedList = []) {
 
 // The configured quota remains a ceiling, including zero. No limits on the
 // separate dictionary review screen are changed here.
-export function checkpointLoad(deck, settings = {}) {
+export function checkpointLoad(deck, settings = {}, postponed = 0) {
   const partChars = deck.partChars || 0;
   const adaptiveLoad = !!settings.adaptiveLoad && partChars>0;
   const reviewCeiling = Math.min(3,Math.max(0,Math.floor(Number(settings.reviewQuota ?? 3)) || 0));
-  const dense = deck.targetKanji.length >= 14;
-  const sizeLimit = !adaptiveLoad ? 3 : partChars < 200 ? 1 : partChars < 350 ? 2 : 3;
+  const dense = deck.targetKanji.length - postponed >= 14;
+  // Questions moved to tomorrow leave room for yesterday's words, within the manual ceiling.
+  const sizeLimit = !adaptiveLoad || postponed >= 2 ? 3 : partChars < 200 ? 1 : partChars < 350 ? 2 : 3;
   const densityLimit = dense ? (adaptiveLoad ? 1 : settings.checkpointMode==='short' ? 3 : 2) : 3;
   return {adaptiveLoad,partChars,merged:!!deck.merged,reviewCeiling,
     reviewLimit:Math.min(reviewCeiling,sizeLimit,densityLimit)};
@@ -593,17 +647,42 @@ export function extendedPartSession(deck, settings = {}, states = new Map(), ste
   };
 }
 
+export const CHECKPOINT_MAX = 8;
 export function checkpointSession(deck, settings = {}, states = new Map(), step = 0) {
   deck = {...deck,load:checkpointLoad(deck,settings)};
   if (settings?.checkpointMode === 'short') {
     return shortCheckpointSession(deck, settings, states, step);
   }
+  const now = Number(settings.now) || Date.now();
   const remaining = new Set(deck.targetKanji);
-  const readings = [], meanings = [], reviews = [], deferred = [];
+  const readings = [], meanings = [], reviews = [], deferred = [], postponed = [];
   const used = new Set();
+  const opened = q => openedRecently(settings,q.word || q.transferWord || q.ch,now);
   const groups = (deck.groups || []).filter(q =>
     new Set(q.kanjiList).size === q.kanjiList.length &&
     q.kanjiBreakdown.map(k=>k.reading).join('') === q.correct);
+  const later = (q,targets) => {
+    const word = q.word || q.transferWord, whole = targets.length > 1;
+    targets.forEach((ch,i) => {
+      remaining.delete(ch);
+      postponed.push({ch,word,review:i ? null : {word,wordReading:q.wordReading || (q.kanjiList ? q.correct : q.transferReading),
+        phrase:q.phrase || '',gloss:q.wordMeaning || q.transferMeaning || '',transfer:!q.fromNovel,
+        partSource:q.partSource,skill:'reading',correct:false,partial:false,assisted:false,opened:true,
+        ...(whole || q.kanjiList ? {wholeOnly:true,reading:q.correct,acceptedReadings:[q.correct],
+          ...(whole ? {groupRetry:true,groupTargets:targets} : {})} :
+          {wholeOnly:!!q.wholeOnly,reading:q.correct,acceptedReadings:q.acceptedReadings})}});
+    });
+  };
+  for (const q of groups) {
+    const targets = q.kanjiList.filter(c => remaining.has(c));
+    if (targets.length > 1 && opened(q)) later(q,targets);
+  }
+  for (const ch of [...remaining]) {
+    const forms = deck.questions.filter(q => q.source === 'part' && q.ch === ch && q.type === 'transfer_reading');
+    const seen = forms.filter(opened);
+    if (seen.length) later(seen.find(q=>q.fromNovel) || seen[0],[ch]);
+  }
+  deck.load = checkpointLoad(deck,settings,postponed.length);
   // Prefer words that cover multiple new characters without reusing a target.
   for (const q of groups) {
     const targets = q.kanjiList.filter(c => remaining.has(c));
@@ -628,9 +707,10 @@ export function checkpointSession(deck, settings = {}, states = new Map(), step 
       else deferred.push(ch);
     }
   }
-  const n = deck.targetKanji.length;
+  const n = deck.targetKanji.length - postponed.length;
   const count = Math.min(n, Math.max(3, Math.min(5, Math.ceil(n/3))));
-  const candidates = singles.filter(q=>q.type === 'meaning' && !meanings.includes(q));
+  const waiting = new Set(postponed.map(x=>x.ch));
+  const candidates = singles.filter(q=>q.type === 'meaning' && !meanings.includes(q) && !waiting.has(q.ch) && !opened(q));
   for (let i=0; i<candidates.length && meanings.length<count; i++)
   {
     const candidate = candidates[(i+step)%candidates.length];
@@ -651,9 +731,17 @@ export function checkpointSession(deck, settings = {}, states = new Map(), step 
     reviews.push(q);
     for (const c of q.transferWord) reserved.add(c);
   }
-  const testedFull = deck.targetKanji.filter(c => !deferred.includes(c));
+  // The everyday checkpoint is bounded. Characters left out stay new and return with their next word.
+  if (settings.checkpointMode === 'full') {
+    const room = Math.max(0,CHECKPOINT_MAX - reviews.length);
+    meanings.length = Math.min(meanings.length,Math.max(2,room - readings.length));
+    readings.length = Math.min(readings.length,room - meanings.length);
+  }
+  const asked = new Set([...readings.flatMap(q=>q.targets),...meanings.map(q=>q.ch)]);
+  const skipped = new Set([...deferred,...postponed.map(x=>x.ch)]);
+  const testedFull = deck.targetKanji.filter(c => settings.checkpointMode === 'full' ? asked.has(c) : !skipped.has(c));
   return {...deck, questions:[...meanings,...readings,...reviews],
-    targetKanji:testedFull, deferred,
+    targetKanji:testedFull, deferred, postponed,
     allPartTargets: deck.targetKanji,
     targetBreakdown: classifyPartTargets(deck, testedFull),
     reviewKanji:reviews.map(q=>q.ch), meaningCount:meanings.length, readingCount:readings.length,

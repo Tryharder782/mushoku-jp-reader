@@ -699,6 +699,8 @@ export function studyCard(card,dict) {
   if (!evidence) return null;
   const anchored = card.sentence?.includes(card.original || card.surface) && evidence.row;
   if (card.customSense) return card;
+  // Saved from a set expression: its literal gloss is not what the sentence said.
+  if (card.phraseHint) return {...card,ru:''};
   if (anchored && card.sceneSense) return {...card,ru:briefSense(card.sceneSense)};
   if (anchored && ['前','目'].includes(card.surface) && card.sentence.split(card.surface).length === 2) {
     const [left,right] = card.sentence.split(card.surface);
@@ -735,6 +737,7 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   const card = {
     id, status:'learning', surface, original:surface, reading, sentence, chapterId, pIdx,
     sceneSense, reg:entry?.reg || (glossary ? 'fantasy' : 'daily'), jlpt:entry?.j || 0,
+    ...(tok.hint ? {phraseHint:true} : {}),
     fromLookup:true, reviewed:!!tok.reviewSense, readingOnly, skills:{}, updatedAt:now
   };
   // Save uncertain forms for inspection, but don't bypass the normal study filter.
@@ -1723,7 +1726,7 @@ export function buildPartQuizDeck({
   const targetItems = [];
   for (const [ch, occ] of occMap.entries()) {
     const st = kanjiStates?.get?.(ch);
-    const skippedHere = st?.pending && st.firstChapterId === chapter.id && st.firstPartStart === part.start;
+    const skippedHere = st?.pending && !st.openedOn && st.firstChapterId === chapter.id && st.firstPartStart === part.start;
     if (st?.status === 'known' || st?.status === 'ignore' || (!skippedHere && (st?.nextReviewAt || st?.pending))) continue;
     if (!isTargetKanji(ch, kanjiMap, { skipJlpt })) continue;
     targetItems.push({ ch, occ });
@@ -1784,10 +1787,23 @@ export function buildPartQuizDeck({
         (timeDue ? 25 : 0) -
         ((st.srsBox || 0) * 4);
 
-      pool.push({ ch: st.ch, st, sc, crossChapter });
+      // Yesterday's words come first. Older ones return when the text brings them back.
+      const open = policy.retryFor(st);
+      const due = open?.due || st.nextReviewAt || 0;
+      const age = due ? Math.max(0,Math.floor((now - due) / 86400000)) : 0;
+      const inText = occMap.has(st.ch);
+      if (age >= 7 && !inText) continue;
+      const group = age >= 7 ? 2 : open?.opened ? 1 : open ? 0 : inText ? 2 : 3;
+      pool.push({ ch: st.ch, st, sc, crossChapter, age, group });
     }
-    pool.sort((a, b) => b.sc - a.sc);
-    reviewItems.push(...pool.slice(0, reviewQuota));
+    const groups = [0,1,2,3].map(g => pool.filter(x => x.group === g).sort((a,b) =>
+      g < 2 ? a.age - b.age || (a.st.lapses || 0) - (b.st.lapses || 0) || b.sc - a.sc : b.sc - a.sc));
+    // Missed, opened, missed, met again in this part. Empty groups give up their turn.
+    for (let i=0; reviewItems.length < reviewQuota && groups.slice(0,3).some(g=>g.length); i++) {
+      const next = groups[[0,1,0,2][i % 4]].shift();
+      if (next) reviewItems.push(next);
+    }
+    reviewItems.push(...groups[3].slice(0, reviewQuota - reviewItems.length));
   }
 
   const seed = `${chapter?.id || 'ch'}:${part?.index ?? 0}:s${studyStep}`;

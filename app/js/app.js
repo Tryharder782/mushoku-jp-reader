@@ -25,7 +25,7 @@ import {
   getStudyLog,
   appendStudyEvents
 } from './db.js';
-import { checkpointSession, checkpointObservations, checkpointRetryDelays, scheduleCheckpoint, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint, selectFuriganaProbes, pickNextSceneProbeParagraph, sceneProbeHistory, summarizeSceneProbes, extendedPartSession, extractReadObstacles, makeStudyEvent, summarizeIndependentReading, summarizeQuizOutcomeLine } from './practice.js';
+import { checkpointSession, checkpointObservations, checkpointRetryDelays, scheduleCheckpoint, openedReviewState, noteOpened, viewedPostponed, postponedToSave, nextStudyDay, readingResults, remember, blockedUntil, record, gapFor, chapterPlan, gradeWord, wordQueue, sessionSize, shortSession, grammarHint, selectFuriganaProbes, pickNextSceneProbeParagraph, sceneProbeHistory, summarizeSceneProbes, extendedPartSession, extractReadObstacles, makeStudyEvent, summarizeIndependentReading, summarizeQuizOutcomeLine } from './practice.js';
 import { DictionaryStore } from './dict.js';
 import { importBookFile } from './importer.js';
 import {
@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const appVersion = 'v21.10';
+const appVersion = 'v21.11';
 // This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
@@ -350,6 +350,14 @@ function displayCard(card) {
   return {...card, ru:studyCard(card,dict)?.ru || ''};
 }
 
+// A saved word without a confirmed sense still shows what the current dictionary says, labelled as such.
+function savedGloss(card) {
+  if (card.ru) return card.ru;
+  const entry = dict.getEntry(card.id);
+  const text = entry && (selectedSense(null,entry) || readingPreview(null,entry)?.lines.join('; '));
+  return text ? 'По словарю · ' + text : 'Значение не уточнено';
+}
+
 function renderWordGlossesHtml(entry, surface, ctxAnalysis = null, preview = null) {
   if (!entry) return '';
   if (ctxAnalysis) {
@@ -508,6 +516,13 @@ function isPartPassed(chapterId, partIdx, part) {
   return rec.span.start === part.start && rec.span.end === part.end;
 }
 
+async function savePostponed(items, chapterId, partStart, now = Date.now()) {
+  for (const item of postponedToSave(items || [],kanjiStates)) {
+    const rec = await setKanjiState(item.ch,'learning',openedReviewState(item,{chapterId,partStart,now}));
+    if (rec) kanjiStates.set(item.ch,rec);
+  }
+}
+
 let movingPart = false;
 async function moveFromPart(index, nextChapter = null) {
   if (movingPart || !currentChapter || (!nextChapter && !currentChapterParts[index])) return;
@@ -525,6 +540,8 @@ async function moveFromPart(index, nextChapter = null) {
         }
       }
       const skipped = [...checkpointDeck.targetKanji,...checkpointDeck.deferred].filter(ch=>seenHere.has(ch));
+      await savePostponed(viewedPostponed(checkpointDeck.postponed,chapter.paragraphs,part,
+        settings.readParagraphs?.[chapter.id]),chapter.id,part.start);
       for (const ch of skipped) {
         if (kanjiStates.has(ch)) continue;
         const rec = await setKanjiState(ch,'learning',{pending:true,firstChapterId:chapter.id,
@@ -641,6 +658,7 @@ function renderPartCheckpoint() {
     : cpMode === 'short'
       ? `Короткий контроль · ${deck.questions.length} из ≤7 вопр. (чтение · ${deck.readingCount}, повтор · ${reviewCount}${deck.meaningCount ? `, смысл · ${deck.meaningCount}` : ''}). Новых в части · ${allNewCount}.`
       : `Новых кандзи в тесте · ${targetCount}. Задания на чтение · ${deck.readingCount}, на значение · ${deck.meaningCount}, повторение · ${reviewCount}.${pending ? ' Без надёжного задания · '+pending : ''}`;
+  const tomorrow = [...new Set((deck.postponed || []).map(x=>x.word))];
   const savedQuiz = getDraft('part');
   const bd = deck.targetBreakdown || { tested: deck.targetKanji, seenOnly: [], unreliable: [] };
   const hasExtraBreakdown = bd.seenOnly.length > 0 || bd.unreliable.length > 0;
@@ -654,10 +672,11 @@ function renderPartCheckpoint() {
       </div>
       <div class="cp-mode-toggle" role="group" aria-label="Режим контроля">
         <button type="button" class="cp-mode-btn ${cpMode === 'short' ? 'active' : ''}" data-cp-mode="short">Короткий (≤7)</button>
-        <button type="button" class="cp-mode-btn ${cpMode === 'full' ? 'active' : ''}" data-cp-mode="full">Полный</button>
+        <button type="button" class="cp-mode-btn ${cpMode === 'full' ? 'active' : ''}" data-cp-mode="full">Полный (≤8)</button>
       </div>
       <div class="cp-sub">${savedQuiz ? 'Сохранённый тест продолжится с прежними заданиями.' : cpSubText}</div>
       ${deck.load.adaptiveLoad && !savedQuiz && !isPassed ? `<div class="muted-sm">${deck.load.merged ? 'Объединены два отрывка · ' : ''}${deck.load.partChars} зн. · ${deck.load.reviewLimit ? 'повторений до '+deck.load.reviewLimit : 'без повторений'}</div>` : ''}
+      ${tomorrow.length && !savedQuiz && !isPassed ? `<div class="muted-sm">Подсмотренные слова спросим завтра · ${tomorrow.map(esc).join(', ')}</div>` : ''}
       ${hasExtraBreakdown ? `
         <details class="cp-breakdown">
           <summary>Состав части: в тест ${bd.tested.length} · только встретились ${bd.seenOnly.length}${bd.unreliable.length ? ` · без надёжного задания ${bd.unreliable.length}` : ''}</summary>
@@ -2111,6 +2130,7 @@ function buildPartActiveQuizObj(deck, part, partIdx, { checkpointMode, title } =
     adaptive: true,
     startedAt: Date.now(),
     deferred: deck.deferred || [],
+    postponed: deck.postponed || [],
     targetBreakdown: deck.targetBreakdown || null,
     checkpointMode: checkpointMode || deck.mode || settings.checkpointMode || 'short',
     title: title || `Закрепление · Часть ${partIdx + 1}/${currentChapterParts.length}`,
@@ -2196,7 +2216,8 @@ async function finishQuiz() {
     const observations = checkpointObservations(activeQuiz.queue.filter(q=>!q.disputed),ch);
     if (!observations.length) continue;
     const prev = kanjiStates.get(ch) || { ch, srsBox: 0, reps: 0, lapses: 0 };
-    const retryDelayHours = delayFor(observations);
+    // Misses return on another day. Sleeping on a word is part of the check.
+    const retryDelayHours = Math.max(delayFor(observations),(nextStudyDay(now)-now)/3600000);
     const {updated,cleanPass,neutral} = scheduleCheckpoint(prev,observations,{
       studyStep:quizStep,chapterId:activeQuiz.chapterId || prev.firstChapterId || '',
       partStart:activeQuiz.partSpan?.start,now,retryDelayHours
@@ -2212,6 +2233,7 @@ async function finishQuiz() {
     });
   }
 
+  await savePostponed(activeQuiz.postponed,activeQuiz.chapterId,activeQuiz.partSpan?.start,now);
   if (activeQuiz.checkpointMode === 'full') {
     for (const ch of activeQuiz.deferred || []) {
       if (kanjiStates.has(ch)) continue;
@@ -2350,7 +2372,7 @@ function renderQuizModal() {
     const outcomeLine = summarizeQuizOutcomeLine(activeQuiz.queue, kanjiStates, studyLog);
     const sumPart = isPartMode && currentChapter?.id === activeQuiz.chapterId ? currentChapterParts[activeQuiz.partIdx] : null;
     let extDeck = null;
-    if (isPartMode && activeQuiz.checkpointMode === 'short' && sumPart) {
+    if (isPartMode && ['short','full'].includes(activeQuiz.checkpointMode) && sumPart) {
       const doneSet = new Set([
         ...Object.keys(activeQuiz.stats || {}),
         ...[...kanjiStates.entries()].filter(([, v]) => v?.status === 'known' || v?.status === 'ignore').map(([k]) => k)
@@ -2874,7 +2896,7 @@ function renderStudyView() {
         <div class="study-item" data-inspect-word="${esc(x.id)}">
           <strong>${esc(x.surface || x.id)}</strong> <span class="muted-sm">${esc(x.reading || '')}</span>
           <span class="badge">${esc(statusLabel[x.status] || x.status)}</span> ${lookupBadge(x)}
-          <div style="margin-top:4px;font-size:14px;">${esc(x.ru || 'Значение не уточнено')}</div>
+          <div style="margin-top:4px;font-size:14px;">${esc(savedGloss(x))}</div>
           ${x.sentence ? `<div class="study-example" lang="ja">${esc(x.sentence)}</div>` : ''}
           <div class="muted-sm">В просмотренных абзацах · ${Number(settings.seenWords?.['w:'+x.surface] || 0)} раз</div>
           ${Object.entries(x.skills || {}).map(([skill, s]) => `<div class="muted-sm">${skill === 'reading' ? 'Чтение' : skill === 'gap' ? 'В контексте' : 'Смысл'} · ${Number(s.reps)} проверок · ${s.partial || 0} частично · ${Number(s.misses)} ошибок${s.lastMiss ? ' · последняя ' + new Date(s.lastMiss).toLocaleDateString('ru') : ''} · повтор ${new Date(s.due).toLocaleString('ru')}</div>`).join('')}
@@ -3497,6 +3519,7 @@ function hintKey(tok,entry) {
 }
 
 function rememberExposure(tok) {
+  noteOpened(settings,[tok.s,tok.b]);
   remember(settings,tok.b || tok.s);
   if (tok.b) remember(settings,tok.s);
   for (const ch of extractKanjiChars(tok.s)) remember(settings,null,ch);
@@ -3580,6 +3603,7 @@ function noteLookup(span, { kindOverride = 'lookup' } = {}) {
   const surface = tok.b || tok.s;
   rememberExposure(tok);
   if (samePlace || !hasKanji(tok.s) || span.querySelector('rt') || !tok.r || tok.uncertain) {
+    if (hasKanji(tok.s) && !activeQuiz && !quickMarkMode && !getDraft('part')) renderPartCheckpoint();
     saveSettings(settings);
     return;
   }

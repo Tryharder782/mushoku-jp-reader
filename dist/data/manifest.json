@@ -2,7 +2,7 @@
   "bookId": "mushoku-v20",
   "title": "無職転生 〜異世界行ったら本気だす〜 (Том 20)",
   "subtitle": "Web Novel Том 20 (Заноба) + LN Том 20 / WN 21 (Милис и Клифф)",
-  "builtAt": "2026-12-22T07:06:09.788Z",
+  "builtAt": "2026-12-22T15:18:39.622Z",
   "arcs": [
     {
       "id": "wn20-zanoba",
@@ -79,7 +79,7 @@
         "repeatAdvKanji": 330,
         "newAdvKanji": 135,
         "uniqueWords": 1130,
-        "idioms": 21,
+        "idioms": 20,
         "literaryWords": 151,
         "kanjiByJlpt": {
           "N5": 56,
@@ -104,7 +104,7 @@
         "repeatAdvKanji": 399,
         "newAdvKanji": 104,
         "uniqueWords": 1144,
-        "idioms": 20,
+        "idioms": 19,
         "literaryWords": 210,
         "kanjiByJlpt": {
           "N5": 61,
@@ -179,7 +179,7 @@
         "repeatAdvKanji": 346,
         "newAdvKanji": 48,
         "uniqueWords": 902,
-        "idioms": 17,
+        "idioms": 16,
         "literaryWords": 136,
         "kanjiByJlpt": {
           "N5": 57,
@@ -254,7 +254,7 @@
         "repeatAdvKanji": 465,
         "newAdvKanji": 57,
         "uniqueWords": 1199,
-        "idioms": 22,
+        "idioms": 20,
         "literaryWords": 233,
         "kanjiByJlpt": {
           "N5": 55,
@@ -304,7 +304,7 @@
         "repeatAdvKanji": 379,
         "newAdvKanji": 20,
         "uniqueWords": 940,
-        "idioms": 15,
+        "idioms": 14,
         "literaryWords": 127,
         "kanjiByJlpt": {
           "N5": 48,
@@ -329,7 +329,7 @@
         "repeatAdvKanji": 322,
         "newAdvKanji": 16,
         "uniqueWords": 840,
-        "idioms": 14,
+        "idioms": 13,
         "literaryWords": 76,
         "kanjiByJlpt": {
           "N5": 46,
@@ -379,7 +379,7 @@
         "repeatAdvKanji": 383,
         "newAdvKanji": 26,
         "uniqueWords": 986,
-        "idioms": 15,
+        "idioms": 14,
         "literaryWords": 102,
         "kanjiByJlpt": {
           "N5": 55,
@@ -429,7 +429,7 @@
         "repeatAdvKanji": 410,
         "newAdvKanji": 14,
         "uniqueWords": 1079,
-        "idioms": 21,
+        "idioms": 19,
         "literaryWords": 103,
         "kanjiByJlpt": {
           "N5": 56,
@@ -479,7 +479,7 @@
         "repeatAdvKanji": 389,
         "newAdvKanji": 13,
         "uniqueWords": 874,
-        "idioms": 16,
+        "idioms": 15,
         "literaryWords": 85,
         "kanjiByJlpt": {
           "N5": 53,
@@ -504,7 +504,7 @@
         "repeatAdvKanji": 432,
         "newAdvKanji": 31,
         "uniqueWords": 1119,
-        "idioms": 11,
+        "idioms": 10,
         "literaryWords": 92,
         "kanjiByJlpt": {
           "N5": 65,
@@ -529,7 +529,7 @@
         "repeatAdvKanji": 439,
         "newAdvKanji": 22,
         "uniqueWords": 1097,
-        "idioms": 20,
+        "idioms": 19,
         "literaryWords": 140,
         "kanjiByJlpt": {
           "N5": 55,
@@ -629,7 +629,7 @@
         "repeatAdvKanji": 537,
         "newAdvKanji": 17,
         "uniqueWords": 1316,
-        "idioms": 24,
+        "idioms": 22,
         "literaryWords": 175,
         "kanjiByJlpt": {
           "N5": 58,
@@ -679,7 +679,7 @@
         "repeatAdvKanji": 524,
         "newAdvKanji": 14,
         "uniqueWords": 1263,
-        "idioms": 22,
+        "idioms": 20,
         "literaryWords": 155,
         "kanjiByJlpt": {
           "N5": 61,
@@ -704,7 +704,7 @@
         "repeatAdvKanji": 547,
         "newAdvKanji": 19,
         "uniqueWords": 1335,
-        "idioms": 26,
+        "idioms": 25,
         "literaryWords": 211,
         "kanjiByJlpt": {
           "N5": 52,
@@ -754,7 +754,7 @@
         "repeatAdvKanji": 540,
         "newAdvKanji": 8,
         "uniqueWords": 1279,
-        "idioms": 22,
+        "idioms": 21,
         "literaryWords": 149,
         "kanjiByJlpt": {
           "N5": 58,
@@ -804,7 +804,7 @@
         "repeatAdvKanji": 354,
         "newAdvKanji": 5,
         "uniqueWords": 801,
-        "idioms": 17,
+        "idioms": 15,
         "literaryWords": 82,
         "kanjiByJlpt": {
           "N5": 47,
