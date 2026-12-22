@@ -62,6 +62,7 @@ function context(t,prev,next,ep,p) {
   if (t.s==='主' && ep===233 && p===3) return {r:'ぬし',d:'1324960',ru:'хозяин додзё'};
   if (t.s==='よし' && t.d==='2607700') return {d:'2607690',ru:next==='よし'?'ну-ну, всё хорошо':'ладно'};
   if (t.s==='メンツ') return {ru:prev==='の' && ep===237 && p===252?'участники группы':'репутация, престиж'};
+  if (t.s==='我' && t.r==='わが') return {r:'われ',d:'1196670',ru:'я'};
   if (t.s==='新米' && next==='の') return {ru:'новичок'};
 }
 
@@ -110,7 +111,31 @@ function joinForms(tokens) {
   }
 }
 
-export function makeSceneReviewer(byId, reviews) {
+// Reviewed dictionary words that the tokenizer splits, longest match first.
+function joinCompounds(tokens, compounds, misleading) {
+  for (let i=0;i<tokens.length-1;i++) for (let n=Math.min(4,tokens.length-i);n>1;n--) {
+    const span=tokens.slice(i,i+n), word=compounds.get(span.map(t=>t.s).join(''));
+    if (!word || span.some(t=>t.p || t.author || t.idm!=null || (t.g && word.s!=='魔術師'))) continue;
+    tokens.splice(i,n,{s:word.s,r:word.r,d:word.id,reviewSense:word.ru});
+    if (word.tricky) misleading.push(...span);
+    break;
+  }
+}
+
+// An explicit phrase in one paragraph, e.g. 引き + 剥がそう. Fails if the text or segmentation changed.
+function joinPhrase(tokens, {join,d,r,b,rs,ru}, where) {
+  for (let i=0;i<tokens.length;i++) for (let n=2;n<=4 && i+n<=tokens.length;n++) {
+    const span=tokens.slice(i,i+n);
+    if (span.map(t=>t.s).join('')!==join || span.some(t=>t.p || t.author || t.g || t.idm!=null)) continue;
+    tokens.splice(i,n,{s:join,d,...(r && {r}),...(b && {b}),...(rs && {rs}),reviewSense:ru});
+    return;
+  }
+  throw Error('Stale phrase '+where+' '+join);
+}
+
+export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
+  const compounds = new Map(compoundRows.map(c=>[c.s,c]));
+  for (const c of compoundRows) if (!byId.has(c.id)) throw Error('Unknown compound '+c.s);
   const superseded = [];
   const pending = new Map();
   for (const row of reviews) {
@@ -123,7 +148,9 @@ export function makeSceneReviewer(byId, reviews) {
     apply(ep,p,tokens) {
       const key=ep+'/'+p;
       const updates=new Map();
+      const phrases=[];
       for (const row of pending.get(key) || []) {
+        if (row.join) { phrases.push(row); continue; }
         const matches=tokens.filter(t=>t.s===row.s);
         const tok=matches[(row.n ?? 1)-1];
         if (!tok || (matches.length!==1 && !row.n) || updates.has(tok) || tok.p || tok.author || tok.g)
@@ -135,7 +162,9 @@ export function makeSceneReviewer(byId, reviews) {
         if (t.p || t.author || t.g) continue;
         const row=updates.get(t) || context(t,tokens[i-1]?.s,tokens[i+1]?.s,ep,p);
         if (!row) continue;
-        const {d,r,b,rs,ru}=row;
+        const {d,r,b,rs,ru,hint}=row;
+        // Part of a longer expression: shown while reading, never used as a test answer.
+        if (hint) { t.hint=hint; delete t.reviewSense; }
         if (d) t.d=d;
         if (r) { t.r=r; delete t.uncertain; }
         if (b!==undefined) { if (b) t.b=b; else delete t.b; }
@@ -145,14 +174,23 @@ export function makeSceneReviewer(byId, reviews) {
           throw Error('Check correction '+key+' '+JSON.stringify(t));
       }
       const original = tokens.slice();
+      for (const row of phrases) {
+        if (!byId.has(row.d)) throw Error('Unknown phrase '+row.join);
+        joinPhrase(tokens,row,key);
+      }
       joinForms(tokens);
       // Pause automatic cards for fragments that no longer stand alone here.
-      if (original.some((t,i)=>tokens[i]!==t)) {
-        for (const t of original) {
+      const pause = fragments => {
+        for (const t of fragments) {
           if (!t.p && !tokens.some(x=>x.s===t.s))
             superseded.push({chapterId:'mt-'+ep,p,word:t.s});
         }
-      }
+      };
+      if (original.some((t,i)=>tokens[i]!==t)) pause(original);
+      // 冒険 in 冒険者 is still worth knowing; 藪 in 藪蛇 is not what the text says.
+      const misleading=[];
+      joinCompounds(tokens,compounds,misleading);
+      pause(misleading);
     },
     finish() {
       if (pending.size) throw Error('Unmatched scene reviews '+[...pending.keys()]);

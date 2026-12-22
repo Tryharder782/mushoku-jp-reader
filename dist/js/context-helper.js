@@ -110,6 +110,7 @@ export function occurrenceCounts(history,tok,entry,chapterId,p,t) {
 // A list narrowed by grammar is still ambiguous when several options remain.
 // Reading-only aid. Never feed these alternatives into cards or scoring.
 export function readingPreview(ctx,entry,tok,para,tIdx) {
+  if (tok?.hint) return {label:'Часть выражения',lines:[tok.hint]};
   if (selectedSense(ctx,entry)) return null;
   const rows=(entry?.ru || []).map(raw=>{
     const text=formatRuGloss(raw).replace(/^\d+[.)]\s*/,'').trim();
@@ -125,6 +126,7 @@ export function readingPreview(ctx,entry,tok,para,tIdx) {
 }
 
 export function selectedSense(ctx,entry) {
+  if (ctx?.phraseHint) return '';
   const choices=ctx?.contextGlosses?.length ? ctx.contextGlosses : entry?.ru;
   if (choices?.length!==1) return '';
   const text=formatRuGloss(choices[0]).replace(/премьер\[-министр\]/gi,'премьер-министр');
@@ -425,6 +427,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
     .join('; ');
 
   return {
+    ...(tok?.hint && {phraseHint:tok.hint}),
     contextTag: tag,
     contextLabel,
     contextGlosses,

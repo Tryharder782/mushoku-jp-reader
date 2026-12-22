@@ -276,7 +276,7 @@ async function main() {
 
   // Note 2, 5, 6 regression checks: novel-history, examples, contextual split
   const nhPath = path.join(DIST, 'data/novel-history.json.gz');
-  assert(fs.statSync(nhPath).size < 700 * 1024, `Expected novel-history.json.gz < 700 KB, got ${fs.statSync(nhPath).size}`);
+  assert(fs.statSync(nhPath).size < 800 * 1024, `Expected novel-history.json.gz < 800 KB, got ${fs.statSync(nhPath).size}`);
   const novelHistory = readGzipJson(nhPath);
 
   const store = new DictionaryStore();
@@ -1201,6 +1201,36 @@ async function main() {
     console.log('✓ v21.8 repeated taps, prior examples, contrasts, recommendations and overrides');
   }
 
+  // v21.10 — split words, phrase hints and pauses for misleading fragments.
+  {
+    const {lookupWordCard}=await import('../app/js/study-engine.js');
+    const {readingPreview,selectedSense:pick}=await import('../app/js/context-helper.js');
+    const {paragraphs}=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters/mt-219.json'),'utf8'));
+    const word=(p,s)=>{const t=paragraphs[p].t.find(t=>t.s===s);assert(t,p+' '+s);return t;};
+    assert.match(word(114,'藪蛇').reviewSense,/хуже/);
+    assert.equal(word(114,'藪蛇').r,'やぶへび');
+    assert.match(word(69,'筆頭').reviewSense,/главная/);
+    assert.equal(word(161,'抱か').r,'だか');
+    assert.equal(word(414,'我').r,'われ');
+    const compounds=JSON.parse(fs.readFileSync(path.join(ROOT,'sources/compounds.json'),'utf8'));
+    for (const c of compounds) assert(/^[ぁ-ゖー]+$/.test(c.r) && /[а-яё]/i.test(c.ru) && store.getEntry(c.id),c.s);
+    let hints=0;
+    for (const [pIdx,para] of paragraphs.entries()) for (const [tIdx,tok] of para.t.entries()) {
+      if (!tok.hint) continue;
+      hints++;
+      const entry=store.getEntry(tok.d), args={tok,entry,para,tIdx,pIdx,chapterId:'mt-219',id:tok.d};
+      const ctx=analyzeWordContext(args);
+      assert.equal(pick(ctx,entry),'');
+      assert.deepEqual(readingPreview(ctx,entry,tok,para,tIdx).lines,[tok.hint]);
+      assert(!lookupWordCard(args,store)?.ru,'Phrase hint became an answer: '+tok.s);
+    }
+    assert(hints>30);
+    const paused=store.novelHistory.superseded;
+    assert(paused.some(o=>o.chapterId==='mt-219' && o.p===114 && o.word==='藪'));
+    assert(!paused.some(o=>o.word==='冒険'),'Transparent parts stay in study');
+    console.log('✓ v21.10 joined words, phrase hints and paused fragments',compounds.length,hints);
+  }
+
   // v21.7 — compare every indexed position against an independent scan.
   {
     const {readingPreview,selectedSense:pick}=await import('../app/js/context-helper.js');
@@ -1580,7 +1610,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.9') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.9 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.10') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.9 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;

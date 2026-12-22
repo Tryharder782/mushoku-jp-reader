@@ -621,6 +621,17 @@ async function main() {
 
   // Directly linked after tokenization. Do not let these compete for unrelated homographs.
   dictEntries.push(...sceneEntries);
+  const compounds = readJson(path.join(SOURCES, 'compounds.json'));
+  {
+    const known = new Map(dictEntries.map(e => [e.id, e]));
+    for (const c of compounds) {
+      const old = known.get(c.id);
+      if (old) { if (!old.ru?.length) { old.ru = [c.ru]; delete old.en; } continue; }
+      const entry = { id: c.id, k: [c.s], r: c.r, pos: simplifyPos(engById.get(c.id)?.sense[0]?.partOfSpeech), reg: 'daily', ru: [c.ru] };
+      dictEntries.push(entry);
+      known.set(c.id, entry);
+    }
+  }
 
   // Cross-entry Russian inheritance: share RU glosses ONLY when kanji + exact reading match (no homophone pollution!)
   const ruByKanjiReading = new Map();
@@ -1547,8 +1558,8 @@ async function main() {
 
   const manifestChapters = [];
   const dictById = new Map(dictEntries.map((e) => [e.id, e]));
-  const reviewer = makeSceneReviewer(dictById, [218,234].flatMap(start =>
-    readJson(path.join(SOURCES, `review-${start}.json`))));
+  const reviewer = makeSceneReviewer(dictById, [218,219,234].flatMap(start =>
+    readJson(path.join(SOURCES, `review-${start}.json`))), compounds);
   const seenAdvKanji = new Set(); // non-basic kanji (N3–N1 and non-JLPT, excluding N5/N4)
 
   for (const ch of rawChapters) {
@@ -1671,6 +1682,7 @@ async function main() {
 
   reviewer.finish();
   const reviewed = [];
+  const joined = new Set(compounds.map(c => c.s));
   const studyPairs = new Map();
   const histWords = {};
   const positions = Object.create(null);
@@ -1690,7 +1702,8 @@ async function main() {
         const group=occurrenceKey(tok,entry);
         if (group) (positions[group] ||= []).push([chIdx,pIdx,tIdx]);
         const reading = katakanaToHiragana(tok.r || (!tok.b && entry?.r) || '');
-        if (!tok.uncertain && tok.reviewSense) {
+        // Joined words are new tokens: no saved card can predate them, so they need no correction row.
+        if (!tok.uncertain && tok.reviewSense && !joined.has(tok.s)) {
             const at = toks.indexOf(tok);
             reviewed.push({word:tok.s,reading:tok.r || '',id:tok.d,chapter:chIdx,p:pIdx,gloss:tok.reviewSense,
               phrase:toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('')});
