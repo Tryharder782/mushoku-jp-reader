@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
+import { execFile } from 'node:child_process';
 import { startServer } from '../serve.mjs';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
@@ -44,6 +45,16 @@ function readGzipJson(p) {
 }
 
 async function main() {
+  // publish.mjs runs only this file, so every other check of the build is started from here, a few at a time.
+  const checks=[...fs.readdirSync(path.join(ROOT,'scripts')).filter(f=>/^verify-.+\.mjs$/.test(f)).map(f=>'scripts/'+f),
+    'docs/audit/readings.mjs'];
+  assert(checks.length>=10,'Checks are missing: '+checks);
+  const left=[...checks], outcome=new Map();
+  const run=async()=>{
+    for (let f; (f=left.shift());) outcome.set(f,await new Promise(done=>execFile(process.execPath,[f],{cwd:ROOT},
+      (error,stdout,stderr)=>done({error,stdout,stderr}))));
+  };
+  const others=Promise.all([run(),run(),run(),run()]);
   console.log('=== 1. Checking build artifacts ===');
   const required = [
     'index.html',
@@ -1184,8 +1195,22 @@ async function main() {
     assert(readingHelp(other,{}, {counts:{total:15}}).advice);
     assert.match(readingHelp(other,{}, {daily:true,meaning:'дом'}).advice,/смысл/);
     assert.equal(readingHelp(other,{}, {daily:true}),null);
-    const keys=readingContrasts.flatMap(([,items])=>items.map(([k])=>k));
-    assert.equal(new Set(keys).size,12);
+    // The first catalogue, checked by hand in v21.8. Later groups may be added, reworded or dropped,
+    // these words must keep comparing with each other. verify-contrasts.mjs checks every other row.
+    for (const own of [
+      ['1578850|行く|いく','1604800|向かう|むかう','1498190|赴く|おもむく'],
+      ['1221270|帰る|かえる','1535880|戻る|もどる'],
+      ['1259290|見る|みる','1259140|見える|みえる'],
+      ['1589350|思う|おもう','1281020|考える|かんがえる'],
+      ['1587040|言う|いう','1562350|話す|はなす','1441870|伝える|つたえる']
+    ]) for (const key of own) {
+      const shown=readingContrasts.find(([,items])=>items.some(([k])=>k===key));
+      assert(own.every(k=>shown?.[1].some(([x])=>x===k)),'Original comparison lost: '+key);
+    }
+    // A word may sit in several groups, so count it once.
+    const keys=[...new Set(readingContrasts.flatMap(([,items])=>items.map(([k])=>k)))];
+    // 500 words on 23.12.2026, still under review. A few may go, a lost block of the catalogue may not.
+    assert(keys.length>=450,'Contrast catalogue shrank to '+keys.length+' words');
     const index=readGzipJson(path.join(DIST,'data/word-positions.json.gz'));
     assert(keys.every(key=>index[key]?.length));
     const hanGroups=Object.entries(index).filter(([key])=>/\p{Script=Han}/u.test(key.split('|')[1]));
@@ -1199,7 +1224,7 @@ async function main() {
       if (readingHelp(lookupPosition(chapter.id,p,t,para,entry),{},{blocked})?.compare) coverage++;
     }
     assert(coverage>0);
-    console.log('  Contrast candidates:',coverage,'frequent groups:',frequent.length,'of',hanGroups.length);
+    console.log('  Contrast words:',keys.length,'candidates:',coverage,'frequent groups:',frequent.length,'of',hanGroups.length);
     console.log('✓ v21.8 repeated taps, prior examples, contrasts, recommendations and overrides');
   }
 
@@ -1322,6 +1347,40 @@ async function main() {
     assert.match(paragraphs[191].t.find(t=>t.s==='後ろ髪').hint,/тяжёлым сердцем/);
     assert(store.novelHistory.superseded.some(o=>o.p===191 && o.word==='後ろ髪'));
     console.log('✓ v21.11 opened words tomorrow, fresh misses first, bounded checkpoint, idiom hints');
+  }
+
+  // v21.12 — three corrected places keep or refuse their cards on purpose.
+  {
+    const {lookupWordCard,applyReadingReviews}=await import('../app/js/study-engine.js');
+    const {readingPreview,occurrenceKey}=await import('../app/js/context-helper.js');
+    const place=(chapterId,pIdx,s)=>{
+      const para=JSON.parse(fs.readFileSync(path.join(DIST,'data/chapters',chapterId+'.json'),'utf8')).paragraphs[pIdx];
+      const tIdx=para.t.findIndex(t=>t.s===s), tok=para.t[tIdx];
+      assert(tok && para.t.filter(t=>t.s===s).length===1,chapterId+' '+pIdx+' '+s);
+      const entry=store.getEntry(tok.d), args={id:tok.d,tok,entry,chapterId,pIdx,para,tIdx};
+      return {tok,entry,para,tIdx,card:lookupWordCard(args,store)};
+    };
+    for (const [p,s,reading,ru,key] of [
+      [124,'その上','そのうえ','к тому же, вдобавок','1006880|その上|そのうえ'],
+      [379,'察した','さっした','почувствовать, догадаться','1298740|察する|さっする']
+    ]) {
+      const {tok,entry,card}=place('mt-219',p,s);
+      assert.equal(occurrenceKey(tok,entry),key);
+      assert.deepEqual([card.reading,card.ru],[reading,ru]);
+      // A saved card also survives the corrections applied when the app opens.
+      const words=new Map([[card.id,card]]);
+      applyReadingReviews(words,new Map(),store);
+      const saved=words.get(card.id);
+      assert.deepEqual([saved.reading,studyCard(saved,store)?.ru],[reading,ru],s+' fell out of review');
+    }
+    // あれ of 戦うのであれば is grammar. As a card it would ask «あれ = быть», and あれ alone means «то».
+    const {tok,entry,para,tIdx,card}=place('mt-220',400,'あれ');
+    assert.deepEqual([tok.d,tok.b,tok.reviewSense,card],['ov-115','ある',undefined,null]);
+    assert.deepEqual(readingPreview(analyzeWordContext({tok,entry,para,tIdx}),entry,tok,para,tIdx),
+      {label:'Часть выражения',lines:[tok.hint]});
+    assert.match(tok.hint,/^であれば · .*если/);
+    assert(!store.novelHistory.reviewed.some(r=>r.chapter===2 && r.p===400 && r.word==='あれ'));
+    console.log('✓ v21.12 corrected その上, 察した and あれ');
   }
 
   // v21.7 — compare every indexed position against an independent scan.
@@ -1703,7 +1762,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.11') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.11 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.12') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.12 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
@@ -1742,6 +1801,16 @@ async function main() {
   } finally {
     server.close();
   }
+
+  console.log('=== 5. Separate checks ===');
+  await others;
+  for (const f of checks) {
+    const {error,stdout}=outcome.get(f);
+    console.log((error ? '✗ ' : '✓ ')+f);
+    process.stdout.write(stdout);
+  }
+  const failed=checks.filter(f=>outcome.get(f).error);
+  if (failed.length) throw Error(failed.map(f=>f+' failed\n'+(outcome.get(f).stderr || outcome.get(f).error.message)).join('\n'));
 
   console.log('\nALL VERIFICATIONS PASSED!');
 }

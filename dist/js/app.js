@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const appVersion = 'v21.11';
+const appVersion = 'v21.12';
 // This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
@@ -1494,6 +1494,8 @@ function renderTabbedInspector({ pinnedMetaHtml, tabs, defaultTab = '', restoreS
   }
 
   openInspectorSheet();
+  // A hidden element ignores scrollTop, so reset it once the sheet is visible.
+  body.scrollTop = 0;
   bindKanjiButtons(body);
   bindInspectorExampleLinks(body, restoreSelf);
   onBind?.(body, switchInspectorTab);
@@ -1565,21 +1567,24 @@ function inspectSingleKanji(ch, { resetStack = false, lookup } = {}) {
 
 function readingHelpHtml(help,pos) {
   if (!help) return '';
+  // A word written in kana is its own reading.
+  const named=(word,reading)=>esc(word)+(reading && reading!==word ? '【'+esc(reading)+'】' : '');
   const {advice,previous,note,compare,familiar}=help;
   let html=advice ? '<p class="reading-tip">'+esc(advice)+'</p>' : '';
   if (previous) {
     html+='<details class="reading-help" data-reading-help="previous"><summary>Где я это встречал?</summary>'+
       '<div lang="ja">'+esc(previous.localExample)+'</div>'+
-      '<p>'+esc(previous.word)+'【'+esc(previous.reading)+'】'+(previous.localSense?' · '+esc(previous.localSense):'')+'</p>'+
+      '<p>'+named(previous.word,previous.reading)+(previous.localSense?' · '+esc(previous.localSense):'')+'</p>'+
       (note?'<p>'+esc(note)+'</p>':'')+'</details>';
   }
   if (compare) {
     const [label,rows]=compare;
     html+='<details class="reading-help" data-reading-help="contrast"><summary>Чем отличается?</summary>'+
       '<p class="muted-sm">'+esc(label)+(familiar?' · Ты отметил «Знаю» у '+esc(familiar):' · для сравнения')+'</p>';
-    for (const [key,detail] of rows) {
+    for (const [key,detail,ja,ru] of rows) {
       const [,word,reading]=key.split('|');
-      html+='<p><b lang="ja"'+(key===pos.wordKey?' class="help-target"':'')+'>'+esc(word)+'【'+esc(reading)+'】</b> '+esc(detail)+'</p>';
+      html+='<p><b lang="ja"'+(key===pos.wordKey?' class="help-target"':'')+'>'+named(word,reading)+'</b> '+esc(detail)+
+        (ja ? '<br><span lang="ja">'+esc(ja)+'</span> · '+esc(ru) : '')+'</p>';
     }
     if (pos.localExample) html+='<div lang="ja">'+esc(pos.localExample)+'</div>';
     html+='</details>';

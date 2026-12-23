@@ -1560,7 +1560,7 @@ async function main() {
   const dictById = new Map(dictEntries.map((e) => [e.id, e]));
   const idiomRejects = readJson(path.join(SOURCES, 'idiom-rejects.json'));
   let rejectedIdioms = 0;
-  const reviewer = makeSceneReviewer(dictById, [218,219,234].flatMap(start =>
+  const reviewer = makeSceneReviewer(dictById, [218,219,220,234].flatMap(start =>
     readJson(path.join(SOURCES, `review-${start}.json`))), compounds);
   const seenAdvKanji = new Set(); // non-basic kanji (N3–N1 and non-JLPT, excluding N5/N4)
 

@@ -1,5 +1,7 @@
+import { entries220, makeBoundaryFixer } from './scene-220.mjs';
+
 // Corrections are applied after segmentation, before chapter statistics and study indexes.
-export const sceneEntries = [
+const ownEntries = [
   ['pillow','だきまくら','подушка для обнимания','n','抱きまくら'],
   ['chest','きゅいらす','кираса, нагрудник','n','胸甲'],
   ['seat','りせき','временно покинуть своё место','vs','離席'],
@@ -18,7 +20,18 @@ export const sceneEntries = [
 ].map(([key,r,ru,pos,k])=>({id:'scene-'+key,k:k?[k]:[],r,ru:[ru],pos,reg:key==='niginigi'?'onomatopoeia':/^(north|water|chest)/.test(key)?'fantasy':
   ['tremble','social'].includes(key)?'colloquial':'daily'}));
 
-const byCompound = new Map(sceneEntries.filter(e=>e.k.length).map(e=>[e.k[0],e]));
+// Names the author invented without ever giving a reading. Their articles have none either,
+// so neither the reader nor a saved card can show the reading of an ordinary verb instead.
+const unreadEntries = [
+  ['scene-lure-sword','誘剣','«заманивающий меч» (название приёма)'],
+  ['scene-doubt-sword','迷剣','«меч сомнений» (название приёма)']
+].map(([id,k,ru])=>({id,k:[k],r:'',ru:[ru],pos:'n',reg:'fantasy'}));
+
+// Only for direct links in mt-220, never for joining words in other chapters.
+export const sceneEntries = [...ownEntries,...entries220,...unreadEntries];
+
+const han = /\p{Script=Han}/u;
+const byCompound = new Map(ownEntries.filter(e=>e.k.length).map(e=>[e.k[0],e]));
 
 const numbers = new Map([
   ['１人','ひとり','один человек'], ['２人','ふたり','двое'],
@@ -61,6 +74,8 @@ function context(t,prev,next,ep,p) {
   if (t.s==='小人' && next==='族') return {r:'こびと',d:'2860036',ru:'представитель малорослого народа'};
   if (t.s==='主' && ep===233 && p===3) return {r:'ぬし',d:'1324960',ru:'хозяин додзё'};
   if (t.s==='よし' && t.d==='2607700') return {d:'2607690',ru:next==='よし'?'ну-ну, всё хорошо':'ладно'};
+  // であれば is a condition. Alone, あれ would show the concessive ~であれ («каким бы ни был»).
+  if (t.s==='あれ' && prev==='で' && next==='ば') return {d:'ov-115',b:'ある',rs:[],hint:'であれば · если; раз уж'};
   if (t.s==='メンツ') return {ru:prev==='の' && ep===237 && p===252?'участники группы':'репутация, престиж'};
   if (t.s==='我' && t.r==='わが') return {r:'われ',d:'1196670',ru:'я'};
   if (t.s==='新米' && next==='の') return {ru:'новичок'};
@@ -137,6 +152,7 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
   const compounds = new Map(compoundRows.map(c=>[c.s,c]));
   for (const c of compoundRows) if (!byId.has(c.id)) throw Error('Unknown compound '+c.s);
   const superseded = [];
+  const boundaries = makeBoundaryFixer(byId);
   const pending = new Map();
   for (const row of reviews) {
     const key=row.ep+'/'+row.p;
@@ -147,6 +163,7 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
     superseded,
     apply(ep,p,tokens) {
       const key=ep+'/'+p;
+      const before=tokens.filter(t=>!t.p && !t.uncertain && t.r && han.test(t.s)).map(t=>[t,t.r]);
       const updates=new Map();
       const phrases=[];
       for (const row of pending.get(key) || []) {
@@ -162,7 +179,8 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
         if (t.p || t.author || t.g) continue;
         const row=updates.get(t) || context(t,tokens[i-1]?.s,tokens[i+1]?.s,ep,p);
         if (!row) continue;
-        const {d,r,b,rs,ru,hint}=row;
+        const {d,r,b,rs,ru,hint,unread}=row;
+        if (unread && (!hint || r || b || rs || ru)) throw Error('An unread word takes only a hint '+JSON.stringify(row));
         // Part of a longer expression: shown while reading, never used as a test answer.
         if (hint) { t.hint=hint; delete t.reviewSense; }
         if (row.pause) superseded.push({chapterId:'mt-'+ep,p,word:t.s});
@@ -171,7 +189,12 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
         if (b!==undefined) { if (b) t.b=b; else delete t.b; }
         if (rs) { if (rs.length) t.rs=rs; else delete t.rs; }
         if (ru) t.reviewSense=ru;
-        if (!byId.has(t.d) || t.uncertain || (r && !/^[ぁ-ゖー]+$/.test(r)))
+        // The text does not settle the reading: keep the doubt instead of a guess. The app then shows
+        // no reading, warns about it, and leaves the word out of quizzes and the reading index.
+        if (unread) { for (const f of ['r','b','rs']) delete t[f]; t.uncertain=true; }
+        // Without its own reading a kanji word would silently borrow the one from its article.
+        else if (han.test(t.s) && !t.r) throw Error('No reading in correction '+key+' '+JSON.stringify(t));
+        if (!byId.has(t.d) || (t.uncertain && !unread) || (r && !/^[ぁ-ゖー]+$/.test(r)))
           throw Error('Check correction '+key+' '+JSON.stringify(t));
       }
       const original = tokens.slice();
@@ -192,9 +215,30 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
       const misleading=[];
       joinCompounds(tokens,compounds,misleading);
       pause(misleading);
+      // Last, so review rows bound to the original tokens still find them.
+      for (const word of boundaries.apply(ep,p,tokens)) superseded.push({chapterId:'mt-'+ep,p,word});
+      // Kana inside an expression and words without a known reading have no answer of their own,
+      // so automatic cards saved here before the correction stop as well.
+      const open = t => t.hint && (t.uncertain || !han.test(t.s));
+      for (const word of new Set(tokens.filter(open).map(t=>t.s)))
+        if (tokens.every(t=>t.s!==word || open(t)) && !superseded.some(o=>o.chapterId==='mt-'+ep && o.p===p && o.word===word))
+          superseded.push({chapterId:'mt-'+ep,p,word});
+      // A kanji word inside an expression still asks its reading, so the word itself is not paused. When that
+      // reading was corrected here (床 ゆか → とこ), only what was saved with the previous one has to change.
+      // Words with a confirmed meaning are repaired from the reviewed records instead. A part of a joined
+      // word, like 者 in 冒険者, was read correctly and is a different token.
+      for (const [tok,reading] of before) {
+        if (tok.r===reading || tok.reviewSense || tok.uncertain || !tokens.includes(tok)) continue;
+        const word=tok.s, now=[...new Set(tokens.filter(t=>t.s===word).map(t=>t.r))];
+        if (now.includes(reading)) continue;
+        if (now.length!==1 || !now[0]) throw Error('Several readings replace one '+key+' '+word);
+        if (!superseded.some(o=>o.chapterId==='mt-'+ep && o.p===p && o.word===word && o.reading===reading))
+          superseded.push({chapterId:'mt-'+ep,p,word,reading,now:now[0],text:tokens.map(t=>t.s).join('')});
+      }
     },
     finish() {
       if (pending.size) throw Error('Unmatched scene reviews '+[...pending.keys()]);
+      boundaries.finish();
     }
   };
 }

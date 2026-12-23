@@ -604,8 +604,13 @@ export function spokenForm(e,word,reading,dict) {
     a.matched && a.baseReading && a.tier === 1 && a.type !== 'составное');
 }
 
-function briefSense(s) {
-  if (!s || /(?:устар|архаич|книжн|кн\.|поэт|редк\.|истор|воен|диал|спец|см\.)/i.test(s)) return '';
+// Match the label itself, not its letters inside история, военачальник or диалог.
+// A shortening that is a word on its own (поэт, спец) counts only with a full stop.
+const glossLabel = /(?:^|[^а-яё])(?:(?:устар|архаич|книжн|истор|воен|диал)(?![а-яё])|(?:кн|поэт|редк|спец|см)\.)/i;
+const fullGlossLabel = /\(\s*(?:устаревшее|устарелое|архаичное|архаизм|книжное|поэтическое|диалект(?:ное|изм)?)\s*[)\/,;:]/i;
+
+export function briefSense(s) {
+  if (!s || glossLabel.test(s) || fullGlossLabel.test(s)) return '';
   const raw = formatRuGloss(s).replace(/премьер\[-министр\]/gi,'премьер-министр');
   // A dictionary field label can precede a gloss, but is never an answer by itself.
   const clean = raw.replace(/^\d+\)\s*/, '').split(/[;；]|\s+\d+\)/)[0].trim();
@@ -634,18 +639,31 @@ export function applyReadingReviews(words, states, dict) {
   const chapters = dict?.novelHistory?.chapters || [];
   for (const [id,card] of words) {
     if (!card.sentence || !card.chapterId || !Number.isInteger(card.pIdx)) continue;
-    if (card.fromLookup && !card.customSense && superseded.some(o=>
-        o.chapterId===card.chapterId && o.p===card.pIdx && o.word===card.surface)) {
+    // A row without a reading withdraws the word here, a row with one only that wrong reading.
+    const withdrawn = superseded.filter(o=>
+      o.chapterId===card.chapterId && o.p===card.pIdx && o.word===card.surface);
+    const misread = withdrawn.find(o=>o.reading && o.reading===card.reading);
+    if (card.fromLookup && !card.customSense && (misread || withdrawn.some(o=>!o.reading))) {
       words.set(id,{...card,superseded:true});
       continue;
     }
-    const hit = records.find(r=>r.word===card.surface && r.p===card.pIdx &&
+    if (misread) {
+      // Added or edited by the reader: keep the card, the translation and the grades, correct the reading.
+      words.set(id,{...card,reading:misread.now,phraseHint:true});
+      aliases.set(card.surface+'|'+misread.now,id);
+      continue;
+    }
+    let hit = records.find(r=>r.word===card.surface && r.p===card.pIdx &&
       chapters[r.chapter]?.id===card.chapterId && card.sentence.includes(r.phrase));
     if (!hit || !card.sentence.includes(card.surface)) continue;
     const count = card.sentence.split(card.surface).length-1;
     if (count>1) {
       const same = records.filter(r=>r.word===hit.word && r.chapter===hit.chapter && r.p===hit.p);
-      if (same.length!==count || same.some(r=>r.reading!==hit.reading || r.gloss!==hit.gloss)) {
+      // The repeat may only be part of another word, like 防ぐ in 防ぐべき. A card saved from a reviewed
+      // word already carries the reading and meaning of its own place, so there is nothing to guess.
+      const own = same.find(r=>card.reviewed && r.reading===card.reading && r.gloss===card.sceneSense);
+      if (own) hit = own;
+      else if (same.length!==count || same.some(r=>r.reading!==hit.reading || r.gloss!==hit.gloss)) {
         if (card.fromLookup && !card.customSense) words.set(id,{...card,superseded:true});
         continue;
       }
@@ -653,13 +671,21 @@ export function applyReadingReviews(words, states, dict) {
     const changed = card.reading !== hit.reading;
     const corrected = {...card,reading:hit.reading,sceneSense:hit.gloss,
       ru:card.customSense ? card.ru : hit.gloss,reviewed:true};
+    // An earlier start may have paused the card, and an answer given since then stored the pause.
+    delete corrected.superseded;
     words.set(id,corrected);
     if (changed || id !== hit.id) aliases.set(hit.word+'|'+hit.reading,id);
   }
   for (const [ch,st] of states) {
     if (!st.openReviews?.length) continue;
-    st.openReviews = st.openReviews.map(o=>{
+    const misread = o => !o.transfer && superseded.find(x=>x.reading && x.word===o.word && x.reading===o.wordReading &&
+      (o.partSource ? x.p===o.partSource.p && x.chapterId===chapters[o.partSource.chapter]?.id
+        : o.phrase && x.text.includes(o.phrase)));
+    // The answer belonged to the other word. Without the task the kanji returns to its usual reviews.
+    st.openReviews = st.openReviews.filter(o=>o.skill!=='meaning' || !misread(o)).map(o=>{
       if (!o.word) return o;
+      const fixed = misread(o);
+      if (fixed) return {...o,wordReading:fixed.now,reading:fixed.now,acceptedReadings:[fixed.now],wholeOnly:true,gloss:''};
       // Repair previous quizzes that assigned a whole counter to its final kanji.
       if (o.skill==='reading' && !o.wholeOnly && o.word.length>1 && o.wordReading &&
           o.reading===o.wordReading && /[0-9０-９ヶヵ]/.test(o.word)) {
@@ -687,6 +713,8 @@ export function studyCard(card,dict) {
   if (card.superseded && !card.customSense) return null;
   if (!hasKanji(card.surface || '')) {
     if (card.customSense || !card.fromLookup || card.reviewed) return card;
+    // Part of a set expression: the dictionary gloss is not what the sentence said.
+    if (card.phraseHint) return null;
     if (card.surface==='にぎにぎしている' && card.sceneSense!=='сжимает и разжимает пальцы') return null;
     if (card.sceneSense) return card;
     const e = dict?.getEntry?.(card.id);
@@ -730,6 +758,8 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   const grammar = ['prt','aux-v','aux','conj','int','suf'].includes(entry?.pos);
   const symbolWord = surface==='〆られた' && tok.r==='しめられた' && tok.reviewSense;
   if (!hasHan && !symbolWord && (readingOnly || grammar || !/^[ぁ-ゖァ-ヺー]+$/.test(surface))) return null;
+  // Kana has no reading to practise, so inside a set expression there is nothing left to ask.
+  if (!hasHan && tok.hint) return null;
   // Do not infer an inflected pronunciation from a dictionary headword.
   const reading = tok.uncertain ? '' : (tok.r || (!tok.b && (glossary?.reading || entry?.r)) || '');
   const sentence = para.t.map(t=>t.s).join('');
@@ -805,7 +835,8 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
   const allowed = o => {
     if (o.word==='傍' && o.wordReading==='はた' && !o.phrase?.includes('傍から見')) return false;
     if (o.partSource && dict.novelHistory?.superseded?.some(item=>
-        item.word===o.word && item.p===o.partSource.p && item.chapterId===chapters[o.partSource.chapter]?.id)) return false;
+        item.word===o.word && (!item.reading || item.reading===o.wordReading) &&
+        item.p===o.partSource.p && item.chapterId===chapters[o.partSource.chapter]?.id)) return false;
     const ev = studyEvidence(o.word,o.wordReading,dict);
     if (!ev || (o.skill==='meaning' && !retryGloss(o,ev))) return false;
     if (o.transfer) return allowExternal && ev.common;
