@@ -29,8 +29,11 @@ for (const r of dict.novelHistory.reviewed) {
 // but must never turn into a card. A new article here needs a look, not just a line.
 const readingOnly=new Map(Object.entries({
   '1583250':['いえ'], '2088750':['いってらっしゃい'], '2837294':['ほいきた'],
-  '2152570':['よしよし'], '1454500':['うる'], 'ov-11':['だら'], '2029120':['さ'],
-  '2264440':['なくして'], '1001090':['うむ'], '2828104':['ふぅ']
+  '2152570':['よしよし','よちよち'], '1454500':['うる'], 'ov-11':['だら'], '2029120':['さ'],
+  '2264440':['なくして'], '1001090':['うむ'], '2828104':['ふぅ'],
+  // mt-219: the article has no Russian, or its first meaning is wrong in the scene
+  '1009980':['のに'], '1154340':['ぐらい'], '1001150':['えっと'], '2643970':['だって'], '2029050':['ったら'],
+  '1009500':['なんか'], '1007480':['だらけ'], '2055540':['よいしょ'], '2835840':['ハッ'], '2151700':['うげ']
 }));
 const grammar=['prt','aux-v','aux','conj','int','suf'];
 const notes=new Set();

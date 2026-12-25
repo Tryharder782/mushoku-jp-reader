@@ -23,6 +23,29 @@ async function fetchMaybeGzipJson(url) {
   return JSON.parse(text);
 }
 
+// A new layout gets a new name, so code and data of different versions never meet:
+// an older reader does not find this file instead of misreading it.
+export const HISTORY_FILE = 'novel-history-2.json.gz';
+const REVIEWED = ['word', 'reading', 'id', 'chapter', 'p', 'gloss', 'phrase'];
+
+// Restores the index from its packed form, see scripts/history-format.mjs.
+export function unpackHistory({ reviewed, superseded, studyPairs, chapters, snippets, words, uncertain }) {
+  const rows = (columns) => (columns[0] || []).map((_, i) => columns.map((c) => c[i]));
+  // The first five words with each kanji, in the order the book introduces them.
+  const kanji = {};
+  const doubtful = new Set(uncertain);
+  for (const [word, [[chapter, p, snippet, reading, id]]] of Object.entries(words)) {
+    for (const ch of new Set(extractKanjiChars(word))) {
+      const places = (kanji[ch] ||= []);
+      if (places.length < 5) places.push([chapter, p, word, reading, id, snippet, doubtful.has(word)]);
+    }
+  }
+  return {
+    reviewed: rows(reviewed).map((r) => Object.fromEntries(REVIEWED.map((k, i) => [k, r[i]]))),
+    superseded, studyPairs: rows(studyPairs), chapters, snippets, words, kanji
+  };
+}
+
 export class DictionaryStore {
   constructor() {
     this.entries = [];
@@ -73,7 +96,9 @@ export class DictionaryStore {
     onProgress(48, 'Распаковка базы кандзи и чтений...');
     const [kanjiPayload, novelHistory, positions] = await Promise.all([
       fetchMaybeGzipJson('./data/kanji-db.json.gz'),
-      fetchMaybeGzipJson('./data/novel-history.json.gz').catch(() => null),
+      // Offline in the middle of an update the cache may still hold only the previous file.
+      fetchMaybeGzipJson('./data/' + HISTORY_FILE).then(unpackHistory)
+        .catch(() => fetchMaybeGzipJson('./data/novel-history.json.gz')).catch(() => null),
       fetchMaybeGzipJson('./data/word-positions.json.gz').catch(() => null)
     ]);
     this.kanjiMap = kanjiPayload.kanji || {};
@@ -395,7 +420,7 @@ export class DictionaryStore {
       }
     }
 
-    // 2. Scan earlier chapters via prebuilt novel-history.json.gz
+    // 2. Scan earlier chapters via prebuilt novel history
     if (this.novelHistory?.chapters?.length) {
       const curChIdx = this.novelHistory.chapters.findIndex((c) => c.id === currentChapter.id);
       if (curChIdx > 0) {

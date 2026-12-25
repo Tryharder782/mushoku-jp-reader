@@ -115,25 +115,26 @@ const surface = n => n.s ?? n;
 // The same parts of speech never become a card when written in kana, see lookupWordCard.
 const grammar = ['prt','aux-v','aux','conj','int','suf'];
 
-export function makeBoundaryFixer(byId) {
+// rowsByEp: rows of several chapters in the format above, own: articles checked against renumbering.
+export function makeBoundaryFixer(byId, rowsByEp={220:boundaries220}, own=ownArticles) {
   const pending = new Map();
-  for (const row of boundaries220) {
-    if (!pending.has(row.p)) pending.set(row.p,[]);
-    pending.get(row.p).push(row);
+  for (const [ep,rows] of Object.entries(rowsByEp)) for (const row of rows) {
+    const key=ep+'/'+row.p;
+    if (!pending.has(key)) pending.set(key,[]);
+    pending.get(key).push(row);
   }
   return {
     // Returns the words whose old cards from this paragraph must be paused.
     apply(ep,p,tokens) {
-      if (ep!==220) return [];
-      const gone=[], paused=[];
-      for (const row of pending.get(p) || []) {
-        const fail = why => { throw Error(why+' boundary 220/'+p+' '+row.was); };
+      const key=ep+'/'+p, gone=[], paused=[];
+      for (const row of pending.get(key) || []) {
+        const fail = why => { throw Error(why+' boundary '+key+' '+row.was); };
         const was=row.was.split('|');
         if (was.join('')!==row.now.map(surface).join('')) fail('Text changed in');
         if (row.now.some(n=>n.s && !byId.has(n.d))) fail('Unknown article in');
         for (const id of [row.from,...row.now.map(n=>n.d)]) if (id?.startsWith('ov-')) {
           const e=byId.get(id);
-          if (!e || e.r+' '+e.pos!==ownArticles[id]) fail('Renumbered article '+id+' in');
+          if (!e || e.r+' '+e.pos!==own[id]) fail('Renumbered article '+id+' in');
         }
         // The glossary took over the whole name.
         if (tokens.some(t=>t.g && t.s===was.join(''))) continue;
@@ -145,6 +146,12 @@ export function makeBoundaryFixer(byId) {
           for (const [k,n] of row.now.entries()) {
             const t=span[k];
             if (!n.s) continue;
+            // Author furigana: the reading and the article stay, only a note for the reader is added.
+            if (row.author) {
+              if (!t.author || t.r!==row.author || t.d!==n.d || !n.hint || n.ru || n.r || n.b || n.rs) fail('Changed author reading in');
+              t.hint=n.hint;
+              continue;
+            }
             if (t.p || t.author || t.g || ![row.from,n.d].includes(t.d || '')) fail('Changed article in');
             for (const f of ['r','b','rs']) if (n[f]) t[f]=n[f]; else delete t[f];
             t.d=n.d;
@@ -163,11 +170,11 @@ export function makeBoundaryFixer(byId) {
         tokens.splice(at[0],was.length,...row.now.map(({ru,...n})=>({...n,...(ru && {reviewSense:ru})})));
         gone.push(...span.map(t=>t.s));
       }
-      pending.delete(p);
+      pending.delete(key);
       return [...new Set([...gone.filter(s=>!tokens.some(t=>t.s===s)),...paused])];
     },
     finish() {
-      if (pending.size) throw Error('Unmatched boundaries 220/'+[...pending.keys()]);
+      if (pending.size) throw Error('Unmatched boundaries '+[...pending.keys()]);
     }
   };
 }

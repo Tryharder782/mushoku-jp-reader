@@ -45,7 +45,7 @@ import {
   REGISTER_META
 } from './jp-analyzer.js';
 import {
-  checkReading, readingCue, spokenForm, studyCard, automaticReadingWarning, applyReadingReviews, lookupWordCard, mergeLookupWord,
+  checkReading, readingCue, spokenForm, studyCard, automaticReadingWarning, applyReadingReviews, lookupWordCard, mergeLookupWord, manualWordMeta,
   computeAdaptiveChapterParts,
   buildPartQuizDeck,
   buildSrsReviewDeck, readScopeFor
@@ -82,7 +82,7 @@ let flashTask = null;
 let gapMode = false;
 let checkpointDeck;
 let scrollTimer;
-const appVersion = 'v21.12';
+const appVersion = 'v21.13';
 // This update keeps the v21.5 draft schema. Never rebuild a running queue.
 const draftKey = 'mt-reader-quiz-v21.5';
 
@@ -1872,7 +1872,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
           const meta = {
             surface: tok.b && tok.r ? tok.s : dispKanji,
             reading: tok.uncertain ? '' : (tok.r || dispRead),
-            sceneSense,
+            sceneSense, phraseHint:!!ctxAnalysis.phraseHint,
             readingOnly:false,
             customSense: body.querySelector('#word-sense')?.value !== body.querySelector('#word-sense')?.defaultValue || (!!wState?.customSense && (!wState.sentence || wState.sentence===paraPlain)),
             ru: body.querySelector('#word-sense')?.value.trim() || '',
@@ -1881,7 +1881,7 @@ async function inspectToken(pIdx, tIdx, spanEl, { fromHistory = false } = {}) {
             reg: regKey,
             jlpt: entry?.j || 0
           };
-          const updated = await setWordState(wKey, nextSt, meta);
+          const updated = await setWordState(wKey, nextSt, manualWordMeta(wordStates.get(wKey),meta));
           const tips=body.querySelector('[data-reading-tips]');
           if (tips) tips.hidden=['known','ignore'].includes(nextSt);
           if (nextSt !== 'learning') $('#inspector-sheet [data-lookup-badge]')?.remove();
@@ -3243,7 +3243,7 @@ function getSceneProbeInlineGloss(tok, para, tIdx) {
   if (!entry && !gl) {
     entry = dict.lookupSurface(tok.s, tok.r) || dict.lookupSurface(tok.b || tok.s, '') || null;
   }
-  const ctx = entry ? analyzeWordContext({ tok, entry, para, tIdx, glossary: gl }) : null;
+  const ctx = analyzeWordContext({ tok, entry, para, tIdx, glossary: gl, idiom: dict.getIdiom(tok.idm) });
   const mean = tok.reviewSense || gl?.meaning_ru || selectedSense(ctx,entry)
     || '';
   const preview = !mean && readingPreview(ctx,entry,tok,para,tIdx);
@@ -3540,15 +3540,14 @@ function saveReaderLookup(pIdx,tIdx,readingOnly=false) {
   const previous = wordStates.get(id);
   const baseCard=wordStates.get(baseWordKey(tok,entry));
   if (!previous && ['known','ignore'].includes(baseCard?.status)) return null;
-  const canAnchor=tok.reviewSense && !previous?.sentence && !previous?.customSense && !readingOnly;
-  if (previous && !canAnchor && (!previous.readingOnly || readingOnly || previous.status !== 'learning')) return previous;
   const candidate = lookupWordCard({id,tok,entry,glossary:dict.getGlossary(tok.g || tok.s),
     chapterId:currentChapter.id,pIdx,para,tIdx,readingOnly},dict);
-  const next = mergeLookupWord(previous,candidate);
+  const merge = (saved,card) => mergeLookupWord(saved,card,dict);
+  const next = merge(previous,candidate);
   if (!next || next === previous) return previous;
   // Render the inspector immediately, then reconcile the write without undoing a later tap.
   wordStates.set(id,next);
-  saveLookupWord(candidate,mergeLookupWord).then(saved=>{
+  saveLookupWord(candidate,merge).then(saved=>{
     if (wordStates.get(id) === next) wordStates.set(id,saved);
   }).catch(err=>{
     console.error('Не удалось сохранить слово',err);

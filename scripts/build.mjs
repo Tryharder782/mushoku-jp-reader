@@ -5,7 +5,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import kuromoji from 'kuromoji';
 import { sceneEntries, makeSceneReviewer } from './scene-reviews.mjs';
-import { reviewedReading, analyzeWordContext, formatRuGloss, occurrenceKey } from '../app/js/context-helper.js';
+import { HISTORY_FILE, packHistory } from './history-format.mjs';
+import { reviewedReading, analyzeWordContext, formatRuGloss, occurrenceKey, selectedSense, checkedChapters } from '../app/js/context-helper.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import {
   KANJI_RE,
@@ -610,6 +611,7 @@ async function main() {
       c: 1
     };
     if (!newEntry.j) delete newEntry.j;
+    if (ov.alt) { newEntry.ra = [...ov.alt]; newEntry.ownRa = 1; }
     dictEntries.push(newEntry);
     if (!bySurface.has(ov.surface)) bySurface.set(ov.surface, []);
     bySurface.get(ov.surface).push(newEntry);
@@ -620,7 +622,7 @@ async function main() {
   }
 
   // Directly linked after tokenization. Do not let these compete for unrelated homographs.
-  dictEntries.push(...sceneEntries);
+  dictEntries.push(...sceneEntries.map((e) => (e.ra?.length ? { ...e, ownRa: 1 } : e)));
   const compounds = readJson(path.join(SOURCES, 'compounds.json'));
   {
     const known = new Map(dictEntries.map(e => [e.id, e]));
@@ -1675,7 +1677,7 @@ async function main() {
   fs.writeFileSync(path.join(DATA_OUT, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   console.log(`✓ Built ${manifestChapters.length} chapters + manifest.json`);
 
-  console.log('=== 6b. Building Novel Prior-Occurrence Index (novel-history.json.gz) ===');
+  console.log('=== 6b. Building Novel Prior-Occurrence Index (' + HISTORY_FILE + ') ===');
   const makeSnippet = (paraText, matchStr, maxLen = 46) => {
     if (!paraText) return '';
     if (paraText.length <= maxLen) return paraText;
@@ -1730,13 +1732,22 @@ async function main() {
               phrase:toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('')});
         }
         if (!tok.uncertain && /^[ぁ-ゖー]+$/.test(reading) && hasKanji(tok.s)) {
-          const key = tok.s + '|' + reading;
-          if (!studyPairs.has(key)) {
-            const ctx = analyzeWordContext({tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:toks.indexOf(tok)});
-            const sense = ctx.contextGlosses.length===1 ? ctx.contextGlosses[0] : '';
-            const at = toks.indexOf(tok);
-            const phrase = tok.s.length === 1 || sense || tok.rs?.includes('пассив') ? toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('') : '';
-            studyPairs.set(key,[tok.s,reading,tok.d || '',chIdx,pIdx,formatRuGloss(sense),phrase]);
+          const key = tok.s + '|' + reading, first = studyPairs.get(key);
+          const at = toks.indexOf(tok), around = () => toks.slice(Math.max(0,at-3),at+4).map(x=>x.s).join('');
+          if (!first || first[7]===1) {
+            const place = {tok,entry,para:chBuilt.paragraphs[pIdx],tIdx:at};
+            const shown = analyzeWordContext({...place,idiom:idiomsDb[tok.idm]});
+            if (!first) {
+              const ctx = analyzeWordContext(place);
+              const sense = ctx.contextGlosses.length===1 ? ctx.contextGlosses[0] : '';
+              const phrase = tok.s.length === 1 || sense || tok.rs?.includes('пассив') ? around() : '';
+              // Last, whether the word stands inside an expression here: 0 no, 1 yes.
+              studyPairs.set(key,[tok.s,reading,tok.d || '',chIdx,pIdx,formatRuGloss(sense),phrase,shown.phraseHint ? 1 : 0]);
+            } else if (checkedChapters.has('mt-'+ch.ep) && !tok.g && !glossaryMap.has(tok.s) && selectedSense(shown,entry)) {
+              // The first place was a part of an expression, so the meaning is asked from here, where
+              // the word stands alone. Unchecked chapters may hide more expressions and do not count.
+              first[7] = [chIdx,pIdx,selectedSense(shown,entry),around()];
+            }
           }
         }
         const wordBase = tok.b || tok.s;
@@ -1786,8 +1797,9 @@ async function main() {
     kanji: histKanji
   };
   writeGzipJson(path.join(DATA_OUT,'word-positions.json.gz'),positions);
-  const histStats = writeGzipJson(path.join(DATA_OUT, 'novel-history.json.gz'), novelHistory);
-  console.log(`✓ novel-history.json.gz: ${Object.keys(histWords).length} words, ${Object.keys(histKanji).length} kanji, ${snippets.length} snippets (${histStats.rawKB} KB raw → ${histStats.gzKB} KB gz)`);
+  const histStats = writeGzipJson(path.join(DATA_OUT, HISTORY_FILE), packHistory(novelHistory));
+  fs.rmSync(path.join(DATA_OUT, 'novel-history.json.gz'), { force: true }); // The layout up to v21.12.
+  console.log(`✓ ${HISTORY_FILE}: ${Object.keys(histWords).length} words, ${Object.keys(histKanji).length} kanji, ${snippets.length} snippets (${histStats.rawKB} KB raw → ${histStats.gzKB} KB gz)`);
 
   console.log('=== 7. Copying PWA frontend assets & JSZip ===');
   copyDirRecursive(APP_DIR, DIST);

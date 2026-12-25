@@ -24,6 +24,7 @@ import {
   normalizeHiraganaAnswer
 } from '../app/js/jp-analyzer.js';
 import { DictionaryStore } from '../app/js/dict.js';
+import { HISTORY_FILE, readHistory } from './history-format.mjs';
 import { formatRuGloss, analyzeWordContext, analyzeKanjiContext } from '../app/js/context-helper.js';
 import {
   isPracticalKanji,
@@ -47,6 +48,7 @@ function readGzipJson(p) {
 async function main() {
   // publish.mjs runs only this file, so every other check of the build is started from here, a few at a time.
   const checks=[...fs.readdirSync(path.join(ROOT,'scripts')).filter(f=>/^verify-.+\.mjs$/.test(f)).map(f=>'scripts/'+f),
+    'scripts/test-chapter-refresh.mjs',
     'docs/audit/readings.mjs'];
   assert(checks.length>=10,'Checks are missing: '+checks);
   const left=[...checks], outcome=new Map();
@@ -77,7 +79,7 @@ async function main() {
     'data/manifest.json',
     'data/dict-core.json.gz',
     'data/kanji-db.json.gz',
-    'data/novel-history.json.gz',
+    'data/' + HISTORY_FILE,
     'data/idioms-db.json',
     'data/mushoku-glossary.json'
   ];
@@ -286,9 +288,9 @@ async function main() {
   }
 
   // Note 2, 5, 6 regression checks: novel-history, examples, contextual split
-  const nhPath = path.join(DIST, 'data/novel-history.json.gz');
-  assert(fs.statSync(nhPath).size < 800 * 1024, `Expected novel-history.json.gz < 800 KB, got ${fs.statSync(nhPath).size}`);
-  const novelHistory = readGzipJson(nhPath);
+  const nhPath = path.join(DIST, 'data', HISTORY_FILE);
+  assert(fs.statSync(nhPath).size < 800 * 1024, `Expected ${HISTORY_FILE} < 800 KB, got ${fs.statSync(nhPath).size}`);
+  const novelHistory = readHistory(path.join(DIST, 'data'));
 
   const store = new DictionaryStore();
   store.entries = dictEntries;
@@ -1449,8 +1451,11 @@ async function main() {
     for (const [key,n] of seen) assert.equal(positions[key].length,n,key);
     assert.equal(uses.length,17);
     const example=ch218.paragraphs[168];
-    const token=example.t[5];
+    // Several dictionary meanings and none chosen: only the reading is asked. The book has a chosen
+    // meaning here since review-218.json, so the case is made from the same word without it.
+    const token={...example.t[5],reviewSense:undefined};
     assert.equal(token.s,'出会い');
+    assert(store.getEntry(token.d).ru.length>1);
     const unresolved=lookupWordCard({id:token.d,tok:token,para:example,pIdx:168,tIdx:5,
       chapterId:ch218.id,entry:store.getEntry(token.d)},store);
     assert.equal(unresolved.ru,'');
@@ -1762,7 +1767,7 @@ async function main() {
   }
   console.log('✓ v16 free recall, reading, grammar, context, schedules and kanji targets verified in ' + partsChecked + ' parts.');
   const distSw = fs.readFileSync(path.join(DIST, 'sw.js'), 'utf8');
-  assert(distSw.includes('mt-jp-reader-v21.12') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.12 SW & study-engine.js cached');
+  assert(distSw.includes('mt-jp-reader-v21.13') && distSw.includes('./js/practice.js') && distSw.includes('./js/study-engine.js'), 'Expected v21.13 SW & study-engine.js cached');
   console.log('✓ v14 aligned reading tiers, everyday JLPT/novel filter, synthesis dedup & UI checks passed.');
 
   let totalDictToks = 0;
@@ -1792,7 +1797,7 @@ async function main() {
   console.log('=== 4. HTTP Smoke Test ===');
   const server = await startServer(4179);
   try {
-    for (const u of ['/', '/manifest.webmanifest', '/js/context-helper.js', '/js/study-engine.js', '/data/manifest.json', '/data/dict-core.json.gz', '/data/novel-history.json.gz', '/data/chapters/mt-218.json']) {
+    for (const u of ['/', '/manifest.webmanifest', '/js/context-helper.js', '/js/study-engine.js', '/data/manifest.json', '/data/dict-core.json.gz', '/data/' + HISTORY_FILE, '/data/chapters/mt-218.json']) {
       const res = await fetch(`http://127.0.0.1:4179${u}`);
       assert.equal(res.status, 200, `Expected 200 for ${u}`);
       assert.equal(res.headers.get('content-encoding'), null, 'Must not double-encode .gz');

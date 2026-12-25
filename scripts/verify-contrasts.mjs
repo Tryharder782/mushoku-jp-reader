@@ -200,19 +200,20 @@ for (const file of fs.readdirSync(path.join(ROOT,'app/js'),{recursive:true}).map
   for (const id of [...first,'mt-221']) show(id,stats([id]));
   // Exact uses of the 12 old words, so changed tokens never pass unnoticed. v21.11 had 71+108+85=264.
   // In mt-220 review-220.json made three of them parts of longer words, and chose the meaning of one
-  // 行く that used to be blocked as having several readings. If a number moves, explain it here first.
-  const tokens=p=>chapters.find(c=>c.id==='mt-220').paragraphs[p].t;
+  // 行く that used to be blocked as having several readings. review-218.json chose the meaning of eight
+  // more such words in mt-218. If a number moves, explain it here first.
+  const tokens=(p,id='mt-220')=>chapters.find(c=>c.id===id).paragraphs[p].t;
   const joined=[[176,'行ってらっしゃい'],[210,'行ってまいります'],[406,'連れ帰れる']];
   for (const [p,word] of joined) assert(tokens(p).some(t=>t.s===word),'mt-220 '+p+' '+word+' is not one word');
-  const opened=[[403,'行く']];
-  for (const [p,word] of opened) {
-    const tok=tokens(p).find(t=>t.s===word);
-    assert(tok?.reviewSense && !blocked(tok) && blocked({...tok,reviewSense:undefined}),'mt-220 '+p+' '+word);
+  const opened={'mt-220':[[403,'行く']],'mt-218':[[102,'見える'],...[67,110,134,255,339,340,428].map(p=>[p,'行く'])]};
+  for (const [id,places] of Object.entries(opened)) for (const [p,word] of places) {
+    const tok=tokens(p,id).find(t=>t.s===word);
+    assert(tok?.reviewSense && !blocked(tok) && blocked({...tok,reviewSense:undefined}),id+' '+p+' '+word);
   }
   // Two potential forms were filed under 帰れる, now under 帰る.
   const relinked=[[313,'帰れない'],[315,'帰れます']];
   for (const [p,word] of relinked) assert.equal(tokens(p).find(t=>t.s===word)?.b,'帰る','mt-220 '+p+' '+word);
-  const expected={'mt-218':71,'mt-219':108,'mt-220':85-joined.length+opened.length+relinked.length};
+  const expected={'mt-218':71+opened['mt-218'].length,'mt-219':108,'mt-220':85-joined.length+opened['mt-220'].length+relinked.length};
   for (const id of first) assert.equal(stats([id]).before,expected[id],'Uses of the 12 old words in '+id);
   const start=stats(first), all=stats(chapters.map(c=>c.id));
   show('mt-218–220',start);

@@ -1,4 +1,4 @@
-import { alignWordReading, katakanaToHiragana } from './jp-analyzer.js';
+import { alignWordReading, hasKanji, katakanaToHiragana } from './jp-analyzer.js';
 
 // Reading hints are editorial contrasts, never answers or grading rules.
 // Keys include the dictionary article so a homograph cannot borrow a group.
@@ -868,6 +868,96 @@ export const readingContrasts = [
     ['1445640|奴|やつ','тип, парень. Грубовато или по-приятельски. Бывает и просто «он».','変な奴','странный тип'],
     ['1322990|者|もの','человек, тот, кто… Книжное слово, о себе скромное.','旅の者','путник'],
     ['1580640|人|ひと','человек. Обычное слово.','優しい人','добрый человек']
+  ]],
+  // Added for mt-218 and mt-219. At least two words of every group stand in these chapters.
+  ['Ловушка и замысел', [
+    ['1570620|罠|わな','ловушка. То, во что попадаются: и капкан, и чужая хитрость.','罠にかかる','попасть в ловушку'],
+    ['1173340|餌|えさ','приманка или корм. То, чем заманивают в ловушку.','餌で魚を釣る','ловить рыбу на приманку'],
+    ['1218130|企み|たくらみ','тайный план, обычно недобрый.','企みを見抜く','разгадать тайный замысел'],
+    ['1309630|思惑|おもわく','расчёт, который держат при себе. Не всегда злой.','思惑が外れる','расчёт не оправдывается']
+  ]],
+  ['Изгнание и бегство', [
+    ['1432670|追放|ついほう','изгнание. Решают другие: прогнать из города, страны или группы.','村から追放する','изгнать из деревни'],
+    ['1992980|国外追放|こくがいついほう','высылка за пределы страны. Так наказывают.','国外追放の処分を受ける','быть наказанным высылкой из страны'],
+    ['1518730|亡命|ぼうめい','бегство в чужую страну. Уезжают сами, спасаясь от власти у себя.','隣の国に亡命する','бежать от преследования в соседнюю страну'],
+    ['1416520|脱出|だっしゅつ','выбраться наружу из опасного места.','燃える家から脱出する','выбраться из горящего дома']
+  ]],
+  ['Проблема и вопрос', [
+    ['1536010|問題|もんだい','проблема или задача. То, что надо решить.','難しい問題を解く','решить трудную задачу'],
+    ['1225630|疑問|ぎもん','сомнение. Вопрос, который возник в голове.','説明に疑問を持つ','усомниться в объяснении'],
+    ['1320760|質問|しつもん','вопрос, который задают другому.','授業のあとで質問する','задать вопрос после урока']
+  ]],
+  ['Служба', [
+    ['1335210|従う|したがう','подчиняться приказу, правилу или человеку.','規則に従う','соблюдать правила'],
+    ['1451150|働く|はたらく','работать. Обычное слово.','工場で働く','работать на заводе'],
+    ['1304760|仕える|つかえる','служить господину. Книжное слово.','王に仕える','служить королю']
+  ]],
+  ['Убийство', [
+    ['1202230|皆殺し|みなごろし','перебить всех до одного.','村人を皆殺しにする','перебить всех жителей деревни'],
+    ['1299050|殺害|さつがい','убийство. Слово из отчётов и новостей.','大臣が殺害された','министра убили'],
+    ['1299100|殺人|さつじん','убийство как преступление.','殺人の罪で捕まる','попасть под арест за убийство'],
+    ['1396240|全滅|ぜんめつ','полная гибель отряда или группы. Важно, что не осталось никого.','部隊が全滅する','отряд погибает целиком']
+  ]],
+  ['Огромный', [
+    ['1413530|大型|おおがた','крупный среди себе подобных. О машинах, технике, животных.','大型バスに乗る','сесть в большой автобус'],
+    ['1232180|巨大|きょだい','гигантский. Поражает сам размер.','巨大な船','гигантский корабль'],
+    ['1476060|莫大|ばくだい','огромный по количеству, сумме или степени. Не о размере предмета.','莫大な借金','огромный долг'],
+    ['1414870|大幅|おおはば','значительный (о размахе изменений). Обычно 大幅な или 大幅に.','値段が大幅に上がる','цена значительно растёт']
+  ]],
+  ['До сих пор', [
+    ['1587590|今まで|いままで','раньше и вплоть до этой минуты. Обычное слово.','今まで知らなかった','до сих пор не знал'],
+    ['1335400|従来|じゅうらい','прежний, такой, как был до сих пор. Книжное слово.','従来の方法','прежний способ'],
+    ['1401310|相変わらず|あいかわらず','всё так же. Ничего не поменялось.','相変わらず忙しい','по-прежнему много дел']
+  ]],
+  ['Содержание и подробности', [
+    ['1459400|内容|ないよう','содержание. О чём говорится.','本の内容を話す','рассказать содержание книги'],
+    ['1351760|詳細|しょうさい','подробности. Книжнее, чем 詳しいこと.','事故の詳細を調べる','выяснить подробности аварии'],
+    ['1351730|詳しい|くわしい','подробный. О человеке: хорошо разбирается в деле.','詳しい地図','подробная карта'],
+    ['1310450|旨|むね','суть сообщения. Официальное слово.','欠席する旨を伝える','сообщить, что не придёшь']
+  ]],
+  ['Смута', [
+    ['1459460|内乱|ないらん','междоусобица. Воюют внутри одной страны.','国で内乱が起こる','в стране начинается междоусобица'],
+    ['1481090|反乱|はんらん','мятеж. Поднимаются против власти.','兵士が反乱を起こす','солдаты поднимают мятеж'],
+    ['1782390|権力争い|けんりょくあらそい','борьба за власть. Может идти и без оружия.','権力争いに敗れる','проиграть борьбу за власть']
+  ]],
+  ['Отмена', [
+    ['1437710|撤回|てっかい','взять назад или отменить слова, приказ, решение.','発言を撤回する','взять свои слова назад'],
+    ['1199030|解除|かいじょ','снять то, что сейчас действует: приказ, запрет, чары.','警報を解除する','снять тревогу'],
+    ['1472100|廃止|はいし','упразднить закон, порядок или строй.','古い制度を廃止する','упразднить старую систему'],
+    ['2842204|無効化|むこうか','лишить силы, чтобы не подействовало.','古いカードを無効化する','сделать старую карту недействительной']
+  ]],
+  ['Письмо', [
+    ['1327720|手紙|てがみ','письмо. Обычное слово.','母に手紙を書く','написать письмо маме'],
+    ['1654010|書状|しょじょう','официальное послание. Книжное слово.','王からの書状','послание от короля'],
+    ['1344200|書類|しょるい','документы, деловые бумаги.','書類に名前を書く','вписать имя в документы']
+  ]],
+  ['Настроение', [
+    ['1220930|機嫌|きげん','настроение, которое заметно другим. Бывает и хорошим, и плохим.','機嫌がいい','быть в хорошем настроении'],
+    ['1352860|上機嫌|じょうきげん','прекрасное настроение.','父は上機嫌だ','отец в прекрасном настроении'],
+    ['1491820|不機嫌|ふきげん','плохое настроение, недовольство. Человек не в духе.','不機嫌な声','недовольный голос']
+  ]],
+  ['В основном', [
+    ['1414790|大半|たいはん','большая часть целого.','客の大半は学生だ','посетители по большей части студенты'],
+    ['1414580|大抵|たいてい','почти всегда. 大抵の перед существительным значит «почти любой».','夜は大抵家にいる','по вечерам почти всегда дома'],
+    ['1414470|大体|だいたい','в целом, почти полностью или примерно.','話は大体わかった','в общих чертах всё понятно'],
+    ['1219260|基本的|きほんてき','основной, базовый; 基本的に значит «как правило» (бывают исключения).','基本的に毎日走る','как правило, бегаю каждый день']
+  ]],
+  ['Меньше', [
+    ['1263120|減る|へる','уменьшаться. Обычное слово.','人が減る','людей становится меньше'],
+    ['1263110|減らす|へらす','уменьшить. Есть тот, кто это делает.','仕事を減らす','сократить объём работы'],
+    ['1263210|減少|げんしょう','уменьшение числа или количества. Книжное слово.','子供の数が減少する','число детей сокращается'],
+    ['1434250|低下|ていか','снижение уровня: силы, качества, температуры.','体力が低下する','силы слабеют']
+  ]],
+  ['Недавно', [
+    ['1388170|先ほど|さきほど','только что, чуть раньше. Официальнее, чем さっき.','先ほど電話がありました','только что звонили'],
+    ['1388300|先日|せんじつ','на днях. Официальнее, чем この前.','先日京都へ行きました','на днях ездили в Киото'],
+    ['2216900|この前|このまえ','в прошлый раз или недавно. Разговорное.','この前の店に行こう','пойдём в то заведение, где были в прошлый раз']
+  ]],
+  ['Замок и двор', [
+    ['1355710|城|しろ','замок. Обычное слово.','古い城を見に行く','поехать посмотреть старый замок'],
+    ['1615100|城塞|じょうさい','крепость. Её строят для обороны. Книжное слово.','石造りの城塞','каменная крепость'],
+    ['1181460|王宮|おうきゅう','дворец, где живёт король.','王宮に招かれる','получить приглашение во дворец'],
+    ['1228460|宮廷|きゅうてい','двор короля: люди и жизнь вокруг него. Перед должностью значит «придворный».','宮廷で演奏する','играть музыку при дворе']
   ]]
 ];
 
@@ -920,6 +1010,7 @@ const otherUse = {
   '触れる|ふれる': /(?:怒り|逆鱗)に\|/,
   '知る|しる': /預かり\|知ら|\|知らぬ存ぜぬ|\|知らずしらず|^\|知らず、|勝手\|知ったる|\|知ったことでは/,
   '覚える|おぼえる': /(?:感|感情|不安|怒り|疑問|恐怖|興味)を\|/,
+  '働く|はたらく': /頭[がはも]\||(?:有効|有利)に\|/, // «Соображать» and «действовать».
   '見返す|みかえす': /\|見返して?や/,
   '立つ|たつ': /(?:役に|腹が|腹も|目)\||\|立ち(?:上|去|入|向|往|直|尽|並|会)/,
   '会う|あう': /顔を\|会わ/,
@@ -936,6 +1027,10 @@ const otherUse = {
   '無理|むり': /\|無理[はも](?:な[いか]|あり)/,
   '偉い|えらい': /\|偉(?:そう|ぶ)/,
   '思い|おもい': /\|思い(?:も(?:し|よ|つ|かけ)|の(?:ほか|他|外))/,
+  '減る|へる': /腹[がはも]?\|/,
+  '減らす|へらす': /使い\|減らし/,
+  // At the start of a remark it is «да и вообще».
+  '大体|だいたい': /(?:^|[、…])\|/,
   '別|べつ': /[一-龯ァ-ヶ]\|/,
   '調子|ちょうし': /\|調子に乗/,
   '女|おんな': /\|女だてら/,
@@ -1064,7 +1159,8 @@ export function occurrenceCounts(history,tok,entry,chapterId,p,t) {
 // A list narrowed by grammar is still ambiguous when several options remain.
 // Reading-only aid. Never feed these alternatives into cards or scoring.
 export function readingPreview(ctx,entry,tok,para,tIdx) {
-  if (tok?.hint) return {label:'Часть выражения',lines:[tok.hint]};
+  const hint = tok?.hint || ctx?.phraseHint;
+  if (hint) return {label:'Часть выражения',lines:[hint]};
   if (selectedSense(ctx,entry)) return null;
   const rows=(entry?.ru || []).map(raw=>{
     const text=formatRuGloss(raw).replace(/^\d+[.)]\s*/,'').trim();
@@ -1078,6 +1174,9 @@ export function readingPreview(ctx,entry,tok,para,tIdx) {
   const lines=[...new Set(rows.map(r=>r.text))].slice(0,3);
   return lines.length ? {label:'По словарю · смысл зависит от контекста',lines} : null;
 }
+
+// A semicolon inside brackets does not separate meanings, and briefSense would cut the answer there.
+export const termSense = term => (term?.meaning_ru || '').replace(/;(?=[^()]*\))/g,',');
 
 export function selectedSense(ctx,entry) {
   if (ctx?.phraseHint) return '';
@@ -1302,6 +1401,13 @@ export function reviewedReading(word, left, right) {
   return null;
 }
 
+// Every kanji word of these chapters was compared with its scene, so one without a mark stands alone there.
+// Kana words were not: an unmarked わけ may still be というわけで.
+export const checkedChapters = new Set(['mt-218','mt-219','mt-220']);
+
+// Kana words of these classes never become cards, see lookupWordCard.
+const grammarPos = ['prt', 'aux-v', 'aux', 'conj', 'int', 'suf'];
+
 export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, prevExactOccurrences = [] }) {
   const ruList = entry?.ru || [];
   const { prevTok, immNext, nextTok, nextTok2 } = getAdjacentContext(para, tIdx);
@@ -1310,6 +1416,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
   let contextLabel = label;
   const contextGlosses = [];
   const generalGlosses = [];
+  let phraseHint = tok?.hint || '';
 
   if (ruList.length) {
     for (const g of ruList) {
@@ -1326,26 +1433,25 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
       contextGlosses.length = 0;
       generalGlosses.push(...ruList);
     }
-    // When there are multiple senses and no Warodai brace matched, promote the lead sense with context clue if an idiom/collocation is active
-    if (!contextGlosses.length && idiom?.meaning_ru) {
+  }
+
+  // The meaning of an expression belongs to a word only when the word is the whole expression.
+  // Otherwise it is a hint: neither it nor the literal gloss may become the answer for this word.
+  const phrase = !contextGlosses.length && idiom?.meaning_ru;
+  if (phrase) {
+    const han = hasKanji(tok.s), whole = para?.idioms?.some(x => x.expr === idiom.expr && x.surface === tok.s);
+    // One plain sense in the dictionary is enough for a whole word like 一石二鳥, and for a kanji word
+    // that a grammar pattern merely touches: 準備を始める matches 〜をはじめ.
+    const own = (whole || (han && idiom.expr.startsWith('〜'))) && selectedSense(null,entry);
+    if (!own || /[ぁ-ヿ]/.test(own)) {
       contextLabel = `в выражении «${idiom.expr}»`;
-      contextGlosses.push(idiom.meaning_ru);
-      generalGlosses.length = 0;
-      generalGlosses.push(...ruList);
-    }
-  } else if (glossary?.meaning_ru || idiom?.meaning_ru) {
-    if (idiom?.meaning_ru) {
-      contextLabel = `в выражении «${idiom.expr}»`;
-      contextGlosses.push(idiom.meaning_ru);
-    }
-    if (glossary?.meaning_ru) {
-      contextLabel = contextLabel || `термин мира MT (${glossary.category})`;
-      contextGlosses.push(glossary.meaning_ru);
+      if (whole || (!han && grammarPos.includes(entry?.pos))) contextGlosses.push(phrase);
+      else phraseHint ||= idiom.expr + ' · ' + phrase;
     }
   }
 
   const left = (para?.t || []).slice(0, tIdx).map(t => t.s).join('');
-  let local = tok?.reviewSense || glossary?.meaning_ru;
+  let local = tok?.reviewSense || termSense(glossary);
   if (!local && tok?.s === '前' && (tok.r === 'まえ' || entry?.r === 'まえ')) {
     if (/(?:年|月|日|時間|分|秒|週間|週)(?:ほど|くらい|ぐらい)?$/.test(left)) local = 'назад, тому назад';
     else if (left.endsWith('の')) local = 'перед, в присутствии';
@@ -1354,6 +1460,7 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
   if (!local && tok?.s === '目' && /[0-9０-９一二三四五六七八九十百]+(?:枚|回|度|人|日|年|週|冊|番|本|個|時間)$/.test(left))
     local = 'порядковый суффикс (который по счёту)';
   if (local) {
+    phraseHint = tok.hint || '';
     contextLabel = tok.reviewSense ? 'по контексту' : glossary ? 'термин мира романа' : 'предполагаемый смысл';
     contextGlosses.splice(0, contextGlosses.length, local);
     generalGlosses.splice(0, generalGlosses.length, ...ruList);
@@ -1375,14 +1482,14 @@ export function analyzeWordContext({ tok, entry, para, tIdx, idiom, glossary, pr
   }
 
   const primaryMeaningForKanji = [
-    ...(contextGlosses.length ? contextGlosses : []),
+    ...(contextGlosses.length ? contextGlosses : phraseHint && phrase ? [phrase] : []),
     ...generalGlosses
   ]
     .map(formatRuGloss)
     .join('; ');
 
   return {
-    ...(tok?.hint && {phraseHint:tok.hint}),
+    ...(phraseHint && {phraseHint}),
     contextTag: tag,
     contextLabel,
     contextGlosses,

@@ -1,4 +1,6 @@
-import { entries220, makeBoundaryFixer } from './scene-220.mjs';
+import { boundaries220, entries220, makeBoundaryFixer, ownArticles } from './scene-220.mjs';
+import { boundaries218, entries218, ownArticles218 } from './scene-218.mjs';
+import { boundaries219, entries219, ownArticles219 } from './scene-219.mjs';
 
 // Corrections are applied after segmentation, before chapter statistics and study indexes.
 const ownEntries = [
@@ -27,8 +29,8 @@ const unreadEntries = [
   ['scene-doubt-sword','迷剣','«меч сомнений» (название приёма)']
 ].map(([id,k,ru])=>({id,k:[k],r:'',ru:[ru],pos:'n',reg:'fantasy'}));
 
-// Only for direct links in mt-220, never for joining words in other chapters.
-export const sceneEntries = [...ownEntries,...entries220,...unreadEntries];
+// Only for direct links in the reviewed chapters, never for joining words elsewhere.
+export const sceneEntries = [...ownEntries,...entries218,...entries219,...entries220,...unreadEntries];
 
 const han = /\p{Script=Han}/u;
 const byCompound = new Map(ownEntries.filter(e=>e.k.length).map(e=>[e.k[0],e]));
@@ -152,7 +154,8 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
   const compounds = new Map(compoundRows.map(c=>[c.s,c]));
   for (const c of compoundRows) if (!byId.has(c.id)) throw Error('Unknown compound '+c.s);
   const superseded = [];
-  const boundaries = makeBoundaryFixer(byId);
+  const boundaries = makeBoundaryFixer(byId,{218:boundaries218,219:boundaries219,220:boundaries220},
+    {...ownArticles,...ownArticles218,...ownArticles219});
   const pending = new Map();
   for (const row of reviews) {
     const key=row.ep+'/'+row.p;
@@ -223,6 +226,16 @@ export function makeSceneReviewer(byId, reviews, compoundRows=[]) {
       for (const word of new Set(tokens.filter(open).map(t=>t.s)))
         if (tokens.every(t=>t.s!==word || open(t)) && !superseded.some(o=>o.chapterId==='mt-'+ep && o.p===p && o.word===word))
           superseded.push({chapterId:'mt-'+ep,p,word});
+      // Kanji inside an expression marked by hand: the app cannot recognise it by the sentence alone.
+      // Automatic cards saved here earlier keep their reading and stop asking the literal meaning.
+      const part = t => t.hint && !t.uncertain && han.test(t.s);
+      for (const word of new Set(tokens.filter(part).map(t=>t.s))) {
+        if (!tokens.every(t=>t.s!==word || part(t))) continue;
+        // A pause set by hand before such words kept their reading, like 後ろ髪, becomes the same mark.
+        const paused = superseded.find(o=>o.chapterId==='mt-'+ep && o.p===p && o.word===word);
+        if (paused) paused.phrase = true;
+        else superseded.push({chapterId:'mt-'+ep,p,word,phrase:true});
+      }
       // A kanji word inside an expression still asks its reading, so the word itself is not paused. When that
       // reading was corrected here (床 ゆか → とこ), only what was saved with the previous one has to change.
       // Words with a confirmed meaning are repaired from the reviewed records instead. A part of a joined

@@ -35,7 +35,7 @@ const find=(id,p,phrase)=>{
 
 // 1. Set phrases, other senses and typos stay silent. The plain use of the same word does not.
 {
-  const silent=`218 119 命令を|聞か, 218 304 手に|入れる, 219 138 言うことをなんでも|聞いて, 219 190 そう|聞こえて, 219 279 一人では|持ち, 221 39 強そうには|見えない,
+  const silent=`218 119 命令を|聞か, 218 304 手に|入れる, 219 138 言うことをなんでも|聞いて, 219 190 そう|聞こえて, 221 39 強そうには|見えない,
     221 222 心機一転という|奴, 221 311 |言い倦ねる, 221 352 立派と|言わずして, 222 178 3000以上と|見て, 222 190 |言っても、別に, 222 266 |用の大型, 222 283 には、|言い知れぬ,
     223 22 戦力が知られてるってのは|面白くない, 223 266 ここまで|着て, 225 226 快く|思って, 225 338 すぐに|見ぬいた, 225 503 恩に|着ます,
     226 85 外側からは|入れない, 226 100 |間違いなさそう, 226 242 勝手|知ったる, 227 128 |見たところ, 227 320 下手に|出つつ, 227 387 そう|行って, 227 492 ロキシーは|見るから,
@@ -196,5 +196,47 @@ const find=(id,p,phrase)=>{
     const left=para.t.slice(0,t).map(x=>x.s).join('');
     if (!/(?:という|っていう)$/.test(left)) assert.doesNotMatch(tok.reviewSense,/штука/,'Rebuild dist: '+id+' '+p+' '+tok.reviewSense);
   }));
+}
+// 9. Groups added for mt-218 and mt-219. Each word is checked in its own sentence of these chapters,
+// so a group never stands here for one frequent word alone. Other senses in later chapters stay silent.
+{
+  const added={
+    'Ловушка и замысел':'218 328 |罠だな, 218 336 |餌と言い換えて, 218 424 ヒトガミの|企みを, 218 312 ヒトガミの|思惑と',
+    'Изгнание и бегство':'218 170 |追放にも関わらず, 218 151 母は|国外追放された, 218 138 アスラ王国に|亡命って, 218 27 国を|脱出する',
+    'Проблема и вопрос':'218 56 |問題は、ザノバ, 219 73 何の|問題もない, 218 44 部分には|疑問が残る',
+    'Служба':'218 190 パックスに|従うのだ, 218 126 パックスの下で|働きたい',
+    'Убийство':'218 23 王族も|皆殺し, 218 22 前国王を|殺害, 219 134 魔術で|殺人や強盗',
+    'Огромный':'219 332 |大型の魔導鎧, 219 334 |巨大ロボ, 218 98 |莫大な人気, 219 15 以内に|大幅短縮',
+    'До сих пор':'219 165 |今までこんな事, 218 322 |従来の歴史, 219 22 |相変わらずノルン',
+    'Содержание и подробности':'218 32 って|内容だ, 218 20 クーデターの|詳細だ, 219 1 際には|詳しく言わない, 218 117 そんな|旨の文章',
+    'Смута':'218 158 元で、|内乱が発生, 218 75 祖父が|権力争いに負けた',
+    'Отмена':'218 116 前王の命令は|撤回, 218 35 前王の命令の|解除, 218 301 王政を|廃止, 219 270 火を|無効化',
+    'Письмо':'218 15 その|手紙は, 218 115 確かに、|書状には',
+    'Настроение':'219 399 ペルギウスは|上機嫌に, 219 405 次第に|不機嫌そうな',
+    'В основном':'218 27 大臣や将軍の|大半を, 219 280 ぶん殴ると|大抵の相手, 219 478 |基本的に通行',
+    'Меньше':'218 28 人口の|減少に伴い, 218 28 全体の兵力が|低下',
+    'Недавно':'218 15 手紙は|先ほど渡された, 219 112 確かに|この前',
+    'Замок и двор':'219 459 この|城に魔族を, 219 225 空中|城塞には, 219 307 |宮廷魔術師になんて'
+  };
+  const places=list=>list.split(',').map(x=>x.trim().match(/^(\d+) (\d+) (.+)$/)).map(([,ch,p,phrase])=>find('mt-'+ch,+p,phrase));
+  for (const [label,list] of Object.entries(added)) {
+    const words=new Set();
+    for (const {pos,where} of places(list)) {
+      const [shown,rows]=helpFor(pos)?.compare || [];
+      assert.equal(shown,label,where);
+      assert(rows.some(([k])=>k===pos.wordKey),where);
+      words.add(pos.wordKey);
+    }
+    assert(words.size>=2,label+': nothing to compare in these chapters');
+  }
+  const known=new Set(readingContrasts.flatMap(([,rows])=>rows.map(r=>r[0])));
+  const silent=`218 78 |大体、敵が, 220 246 それは……|大体ルディ, 234 190 |大体、お祝い, 222 14 あまり頭が|働かない, 239 183 有効に|働くだろう,
+    238 437 そういや、腹|減った, 239 254 少し腹が|減った, 240 213 お腹も|減って, 221 129 こんな所で使い|減らして`;
+  const plain='223 143 この数日で|大体済んで, 239 208 こっちの世界でも|大体そう, 233 11 剣術指南役として|働きつつ, 236 150 メンバーが|減って, 226 149 圧縮して量を|減らして';
+  for (const {pos,where} of places(silent)) assert(known.has(pos.wordKey) && !helpFor(pos)?.compare,'Misleading comparison: '+where);
+  for (const {pos,where} of places(plain)) assert(helpFor(pos)?.compare,'Correct use is hidden: '+where);
+  // 質問 also stands in an older group, and that one stays first.
+  assert.equal(readingContrasts.find(([,rows])=>rows.some(([k])=>k==='1320760|質問|しつもん'))[0],'Вопрос');
+  console.log('✓ groups added for mt-218 and mt-219:',Object.keys(added).length);
 }
 console.log('✓ contrast safety OK');

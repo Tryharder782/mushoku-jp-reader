@@ -5,6 +5,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readHistory } from './history-format.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.resolve(process.argv[2] || path.join(ROOT, 'dist'));
@@ -23,7 +24,7 @@ store.idiomsDb = json(path.join(DATA, 'idioms-db.json'));
 store.glossaryList = json(path.join(DATA, 'mushoku-glossary.json'));
 for (const g of store.glossaryList) store.glossaryMap.set(g.surface, g);
 store.kanjiMap = gz('kanji-db.json.gz').kanji;
-store.novelHistory = gz('novel-history.json.gz');
+store.novelHistory = readHistory(DATA);
 store.entries = gz('dict-core.json.gz');
 for (const e of store.entries) {
   store.byId.set(e.id, e);

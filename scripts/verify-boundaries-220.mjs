@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { boundaries220, entries220, makeBoundaryFixer, ownArticles } from './scene-220.mjs';
+import { readHistory } from './history-format.mjs';
 import { buildRubySegments, hasKanji, katakanaToHiragana } from '../app/js/jp-analyzer.js';
 import { deconjugate } from '../app/js/deconjugate.js';
 import { DictionaryStore } from '../app/js/dict.js';
@@ -20,7 +21,7 @@ const gz=f=>JSON.parse(zlib.gunzipSync(fs.readFileSync(path.join(DATA,f))));
 const source=json(path.join(ROOT,'sources/syosetsu/ep-220.json')).paragraphs;
 const paras=json(path.join(DATA,'chapters/mt-220.json')).paragraphs;
 const core=gz('dict-core.json.gz'), byId=new Map(core.map(e=>[e.id,e]));
-const history=gz('novel-history.json.gz');
+const history=readHistory(DATA);
 const positions=gz('word-positions.json.gz');
 const kanjiMap=gz('kanji-db.json.gz').kanji;
 const chapterId='mt-220', CH=history.chapters.findIndex(c=>c.id===chapterId);
@@ -84,7 +85,7 @@ const keepsUserData=(card,where)=>{
 
 // 3. Every correction is in the chapter, with readings that fit the text and the article.
 // Rows with a reading withdraw only that reading, see verify-old-readings.mjs.
-const paused=new Set(history.superseded.filter(x=>x.chapterId===chapterId && !x.reading).map(x=>x.p+'|'+x.word));
+const paused=new Set(history.superseded.filter(x=>x.chapterId===chapterId && !x.reading && !x.phrase).map(x=>x.p+'|'+x.word));
 const stopped=new Set(review.filter(r=>r.pause).map(r=>r.p+'|'+r.s));
 let kept=0, viaGlossary=0, oldCards=0;
 for (const row of boundaries220) {

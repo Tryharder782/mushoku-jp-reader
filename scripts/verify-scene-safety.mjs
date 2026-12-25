@@ -6,6 +6,7 @@ import zlib from 'node:zlib';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { boundaries220 } from './scene-220.mjs';
+import { readHistory } from './history-format.mjs';
 import { makeSceneReviewer, sceneEntries } from './scene-reviews.mjs';
 
 const ROOT=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -32,7 +33,7 @@ store.idiomsDb=json(path.join(DATA,'idioms-db.json'));
 store.glossaryList=json(path.join(DATA,'mushoku-glossary.json'));
 for (const g of store.glossaryList) store.glossaryMap.set(g.surface,g);
 store.kanjiMap=gz('kanji-db.json.gz').kanji;
-store.novelHistory=gz('novel-history.json.gz');
+store.novelHistory=readHistory(DATA);
 store.entries=gz('dict-core.json.gz');
 for (const e of store.entries) {
   store.byId.set(e.id,e);
@@ -45,10 +46,10 @@ store.buildKanjiIndex();
 const history=store.novelHistory;
 const chapters=store.manifest.chapters.map(c=>json(path.join(DATA,'chapters',c.id+'.json')));
 const at220=chapters.findIndex(c=>c.id==='mt-220'), paras=chapters[at220].paragraphs;
-const at=(p,s,n=1)=>{
-  const found=paras[p].t.map((t,i)=>[t,i]).filter(([t])=>t.s===s);
+const at=(p,s,n=1,ep=220)=>{
+  const para=chapters.find(c=>c.id==='mt-'+ep).paragraphs[p], found=para.t.map((t,i)=>[t,i]).filter(([t])=>t.s===s);
   assert(found.length>=n,'¶'+p+' has no '+s);
-  return {tok:found[n-1][0],tIdx:found[n-1][1],para:paras[p],pIdx:p,chapterId:'mt-220',entry:store.getEntry(found[n-1][0].d)};
+  return {tok:found[n-1][0],tIdx:found[n-1][1],para,pIdx:p,chapterId:'mt-'+ep,entry:store.getEntry(found[n-1][0].d)};
 };
 const save=(x,over={})=>lookupWordCard({id:x.tok.d || 's:'+x.tok.s,glossary:store.getGlossary(x.tok.g || x.tok.s),...x,...over},store);
 const tasks=card=>wordQueue([studyCard(card,store)].filter(Boolean));
@@ -73,13 +74,14 @@ for (const x of allTokens()) if (hasKanji(x.tok.s) && x.tok.d && !x.tok.r)
 // 2. Words whose reading the text does not settle.
 const rows=[218,219,220,234].flatMap(n=>json(path.join(ROOT,`sources/review-${n}.json`)));
 const unread=rows.filter(r=>r.unread);
-assert.deepEqual(unread.map(r=>r.ep+'/'+r.p+r.s).sort(),['220/74誘','220/74迷','220/76誘','220/77迷','220/92術'].sort());
+assert.deepEqual(unread.map(r=>r.ep+'/'+r.p+r.s).sort(),['218/162吐いた','218/296市場','219/147願','219/226免れない','219/377開いた','219/424偽','220/74誘','220/74迷','220/76誘','220/77迷','220/92術'].sort());
+const guesses=['さそう','まよい','じゅつ','すべ','はいた','ついた','しじょう','いちば','ねがい','まぬがれない','まぬかれない','ひらいた','あいた','にせ','ぎ'];
 for (const row of unread) {
-  const x=at(row.p,row.s), where='¶'+row.p+' '+row.s;
+  const x=at(row.p,row.s,1,row.ep), where=row.ep+'¶'+row.p+' '+row.s, chapter=chapters.findIndex(c=>c.id===x.chapterId);
   assert.deepEqual([x.tok.uncertain,x.tok.r,x.tok.b,x.tok.reviewSense,x.tok.hint],[true,undefined,undefined,undefined,row.hint],where);
   assert.equal(headerReading(x.tok,x.entry,null,false),'',where+': heading');
   assert.equal(probeReading(x.tok,x.entry),'',where+': scene probe');
-  assert.equal(lookupPosition('mt-220',row.p,x.tIdx,x.para,x.entry).reading,'',where+': study log');
+  assert.equal(lookupPosition(x.chapterId,row.p,x.tIdx,x.para,x.entry).reading,'',where+': study log');
   assert.equal(occurrenceKey(x.tok,x.entry),'',where+': position index');
   assert.match(automaticReadingWarning(x.tok,store),/проверки/,where+': no warning');
   assert.deepEqual(readingPreview(analyzeWordContext(x),x.entry,x.tok,x.para,x.tIdx).lines,[row.hint],where+': hint');
@@ -88,18 +90,20 @@ for (const row of unread) {
   assert.deepEqual([card.reading,card.ru,card.phraseHint],['','',true],where+': card');
   assert.equal(tasks(card).length,0,where+': task');
   // The index of earlier places and the study pairs hold no reading for this place either.
-  const here=(c,p)=>c===at220 && p===row.p;
+  const here=(c,p)=>c===chapter && p===row.p, lemmas=[row.s,'誘う','迷う','迷い','吐く','願い','免れる','開く'];
   assert(!history.studyPairs.some(([s,,,c,p])=>s===row.s && here(c,p)),where+': study pair');
   assert(!history.reviewed.some(r=>r.word===row.s && here(r.chapter,r.p)),where+': reviewed');
-  for (const w of [row.s,'誘う','迷う','迷い'])
+  for (const w of lemmas)
     assert(!(history.words[w] || []).some(([c,p,,r])=>here(c,p) && r),where+': earlier use of '+w);
-  assert(!(history.kanji[row.s] || []).some(([c,p,w,r])=>here(c,p) && r && [row.s,'誘う','迷う','迷い'].includes(w)),where+': kanji history');
-  const occ=extractPartKanjiOccurrences(chapters[at220],{start:row.p,end:row.p+1},store).get(row.s);
-  assert.equal(occ.scenes.get(row.s).wordReading,'',where+': quiz word');
-  assert(!occ.seenEntries.some(e=>e.surface===row.s),where+': quiz word');
+  for (const ch of [...row.s].filter(hasKanji)) {
+    assert(!(history.kanji[ch] || []).some(([c,p,w,r])=>here(c,p) && r && lemmas.includes(w)),where+': kanji history');
+    const occ=extractPartKanjiOccurrences(chapters[chapter],{start:row.p,end:row.p+1},store).get(ch);
+    assert.equal(occ.scenes.get(row.s)?.wordReading || '','',where+': quiz word');
+    assert(!occ.seenEntries.some(e=>e.surface===row.s),where+': quiz word');
+  }
 
   // A card or a quiz task saved with a guessed reading stops, the reader's own translation stays.
-  for (const reading of ['さそう','まよい','じゅつ','すべ']) {
+  for (const reading of guesses) {
     const old={...card,reading,ru:'старый перевод',sceneSense:'старый перевод',phraseHint:undefined};
     assert.equal(studyCard(reopen(old),store),null,where+': old card '+reading);
     const own={...old,customSense:true,ru:'мой перевод',skills:{meaning:{streak:3}}};
@@ -110,26 +114,26 @@ for (const id of ['scene-lure-sword','scene-doubt-sword']) assert.equal(store.ge
 assert(!sceneEntries.some(e=>!e.r && /^\d/.test(e.id)),'Only invented names may lack a reading');
 
 // Quizzes over the parts with these words, fresh and with a task left from an older version.
-const parts=computeAdaptiveChapterParts(chapters[at220],store.kanjiMap,new Map(),null,{targetNewKanji:11,skipJlpt:0});
 const now=Date.UTC(2026,11,24);
 let decks=0;
-for (const part of parts) {
-  const own=unread.filter(r=>r.p>=part.start && r.p<part.end);
+for (const at of new Set(unread.map(r=>chapters.findIndex(c=>c.id==='mt-'+r.ep))))
+for (const part of computeAdaptiveChapterParts(chapters[at],store.kanjiMap,new Map(),null,{targetNewKanji:11,skipJlpt:0})) {
+  const own=unread.filter(r=>'mt-'+r.ep===chapters[at].id && r.p>=part.start && r.p<part.end);
   if (!own.length) continue;
   for (const guessed of [false,true]) {
-    const states=new Map(guessed ? own.map(r=>[r.s,{ch:r.s,status:'learning',nextReviewAt:now-1,openReviews:['さそう','まよい','すべ'].map(reading=>(
-      {word:r.s,wordReading:reading,reading,acceptedReadings:[reading],skill:'reading',due:now-1,partSource:{chapter:at220,p:r.p}}))}]) : []);
-    const deck=buildPartQuizDeck({chapter:chapters[at220],part,dict:store,kanjiStates:states,now,settings:{checkpointOnly:true,reviewQuota:6}});
+    const states=new Map(guessed ? own.map(r=>[r.s[0],{ch:r.s[0],status:'learning',nextReviewAt:now-1,openReviews:guesses.filter(r=>r!=='じゅつ').map(reading=>(
+      {word:r.s,wordReading:reading,reading,acceptedReadings:[reading],skill:'reading',due:now-1,partSource:{chapter:at,p:r.p}}))}]) : []);
+    const deck=buildPartQuizDeck({chapter:chapters[at],part,dict:store,kanjiStates:states,now,settings:{checkpointOnly:true,reviewQuota:6}});
     assert(deck.questions.length,'Empty quiz ¶'+part.start);
     for (const q of deck.questions) {
       const said=[q.reading,q.wordReading,...(q.acceptedReadings || [])];
-      assert(!(own.some(r=>[q.word,q.transferWord].includes(r.s)) && said.some(r=>['さそう','まよい','すべ'].includes(r))),
+      assert(!(own.some(r=>[q.word,q.transferWord].includes(r.s)) && said.some(r=>guesses.includes(r) && r!=='じゅつ')),
         'Guessed reading asked: '+JSON.stringify([q.word,q.transferWord,said]));
     }
     decks++;
   }
 }
-assert(decks>=2);
+assert(decks>=6);
 
 // 3. Kana inside an expression: a hint while reading, never a card with the literal meaning.
 let hinted=0, wouldAsk=0;
@@ -162,7 +166,9 @@ for (const x of allTokens()) {
 }
 assert(hinted>=20 && wouldAsk>=10,'Hinted kana: '+hinted+', askable before: '+wouldAsk);
 // The same words outside expressions still make cards.
-for (const [p,s,re] of [[380,'ここ',/здесь/],[231,'わけ',/причина/],[90,'いく',/идти/]]) assert.match(save(at(p,s))?.ru || '',re,s);
+for (const [p,s,re] of [[380,'ここ',/здесь/],[90,'いく',/идти/]]) assert.match(save(at(p,s))?.ru || '',re,s);
+// Here it is 〜わけではない, found by the matcher and not marked by hand.
+assert.equal(save(at(231,'わけ')),null);
 // Kanji inside an expression keep their reading, only the meaning is not asked.
 assert.deepEqual([save(at(410,'気')).reading,save(at(410,'気')).ru],['き','']);
 
@@ -198,7 +204,14 @@ assert.doesNotMatch(at(410,'気').tok.hint+at(410,'引ける').tok.hint,/сов�
 // 5. The glossary does not contradict what these chapters say.
 for (const [name,wrong,right] of [
   ['王竜王国',/угрожа|Напало/,/держава/], ['ランドルフ・マリーアン',/Лаксус|Учился/,/死神/], ['ノルン',/бывш/,/глава студсовета/],
-  ['ジュリ',/大将|ご主人様|спасённ/,/グランドマスター/], ['ロキシー',/армией/,/先生/], ['ララ',/В будущем/,/219/], ['ジンジャー',/бывш/,/親衛隊/]
+  ['ジュリ',/大将|ご主人様|спасённ/,/グランドマスター/], ['ロキシー',/армией/,/先生/], ['ララ',/В будущем/,/219/], ['ジンジャー',/бывш/,/親衛隊/],
+  // Whose gift is what comes out only in mt-247.
+  ['神子',/Зенит|будущ|прокляти/,/даром/], ['ゼニス',/телепати|Мико/,/ступор/],
+  // mt-218 / mt-219 glossary spoiler and factual fixes.
+  ['魔導鎧',/零式|Mk\.0/,/一式.*二式改/], ['師匠',/Рокси/,/Занобы к Рудеусу/],
+  ['ペルギウス',/Дола|Бессмертный|Хаоса/,/Пергиус Дора.*甲龍王.*空中城塞/],
+  ['パックス',/узурпатор|200–212/,/король Сироне/], ['シーローン',/Также/,/Столица — Ратакия/],
+  ['剣聖',/шестой/,/четвёртая/]
 ]) {
   const g=store.getGlossary(name), text=g.meaning_ru+' '+g.note_ru;
   assert.doesNotMatch(text,wrong,name);

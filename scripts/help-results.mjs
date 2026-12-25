@@ -24,6 +24,21 @@ const V218_CONTRAST_KEYS = new Set([
   '1589350|思う|おもう', '1281020|考える|かんがえる',
   '1587040|言う|いう', '1562350|話す|はなす', '1441870|伝える|つたえる'
 ]);
+// The catalog of v21.12 is the current one without these words. No word was dropped and no guard of an older
+// word changed since then, so readingHelp answers for both.
+const ADDED_AFTER_V2112 = new Set([
+  '1570620|罠|わな', '1173340|餌|えさ', '1218130|企み|たくらみ', '1309630|思惑|おもわく', '1432670|追放|ついほう', '1992980|国外追放|こくがいついほう',
+  '1518730|亡命|ぼうめい', '1416520|脱出|だっしゅつ', '1536010|問題|もんだい', '1225630|疑問|ぎもん', '1335210|従う|したがう', '1451150|働く|はたらく',
+  '1304760|仕える|つかえる', '1202230|皆殺し|みなごろし', '1299050|殺害|さつがい', '1299100|殺人|さつじん', '1396240|全滅|ぜんめつ',
+  '1413530|大型|おおがた', '1232180|巨大|きょだい', '1476060|莫大|ばくだい', '1414870|大幅|おおはば', '1587590|今まで|いままで', '1335400|従来|じゅうらい',
+  '1401310|相変わらず|あいかわらず', '1459400|内容|ないよう', '1351760|詳細|しょうさい', '1351730|詳しい|くわしい', '1310450|旨|むね',
+  '1459460|内乱|ないらん', '1481090|反乱|はんらん', '1782390|権力争い|けんりょくあらそい', '1437710|撤回|てっかい', '1199030|解除|かいじょ',
+  '1472100|廃止|はいし', '2842204|無効化|むこうか', '1327720|手紙|てがみ', '1654010|書状|しょじょう', '1344200|書類|しょるい', '1220930|機嫌|きげん',
+  '1352860|上機嫌|じょうきげん', '1491820|不機嫌|ふきげん', '1414790|大半|たいはん', '1414580|大抵|たいてい', '1414470|大体|だいたい',
+  '1219260|基本的|きほんてき', '1263120|減る|へる', '1263110|減らす|へらす', '1263210|減少|げんしょう', '1434250|低下|ていか', '1388170|先ほど|さきほど',
+  '1388300|先日|せんじつ', '2216900|この前|このまえ', '1355710|城|しろ', '1615100|城塞|じょうさい', '1181460|王宮|おうきゅう', '1228460|宮廷|きゅうてい'
+]);
+export const V2112_CONTRAST_KEYS = new Set([...CURRENT_CONTRAST_KEYS].filter((k) => !ADDED_AFTER_V2112.has(k)));
 const V218_TO_V2111_VERSIONS = new Set(['v21.8', 'v21.9', 'v21.10', 'v21.11']);
 const SAFE_SETTINGS_KEYS = [
   'furiganaMode', 'furiganaThreshold', 'hideRepeatedFurigana', 'showRareAlways',
@@ -473,17 +488,18 @@ export function analyzeHelpResults(data, options = {}) {
 
   const versionNames = [...new Set(versionedEvents.map((e) => e.version))];
   const catalogMode = options.contrastCatalog || 'auto';
-  if (!['auto', 'v21.8-v21.11', 'current'].includes(catalogMode)) {
-    throw new Error('Каталог сравнений: auto, v21.8-v21.11 или current');
+  if (!['auto', 'v21.8-v21.11', 'v21.12', 'current'].includes(catalogMode)) {
+    throw new Error('Каталог сравнений: auto, v21.8-v21.11, v21.12 или current');
   }
   // The catalog belongs to the event version. A later, larger catalog must not be applied to earlier taps.
   const catalogOf = (version) => {
     if (options.contrastKeys) return 'custom';
     if (catalogMode !== 'auto') return catalogMode;
-    return V218_TO_V2111_VERSIONS.has(version) ? 'v21.8-v21.11' : 'current';
+    return V218_TO_V2111_VERSIONS.has(version) ? 'v21.8-v21.11' : version === 'v21.12' ? 'v21.12' : 'current';
   };
   const catalogKeys = (catalog) =>
-    catalog === 'custom' ? options.contrastKeys : catalog === 'v21.8-v21.11' ? V218_CONTRAST_KEYS : CURRENT_CONTRAST_KEYS;
+    catalog === 'custom' ? options.contrastKeys : catalog === 'v21.8-v21.11' ? V218_CONTRAST_KEYS
+      : catalog === 'v21.12' ? V2112_CONTRAST_KEYS : CURRENT_CONTRAST_KEYS;
   const contrastCatalogs = [...new Set(versionNames.map(catalogOf))];
   const contrastCatalogVersion = contrastCatalogs.length > 1 ? 'mixed' : (contrastCatalogs[0] ?? null);
   const inOwnCatalog = (e) => catalogKeys(catalogOf(e.version)).has(e.wordKey);
@@ -741,7 +757,7 @@ export function analyzeHelpResults(data, options = {}) {
           const wState = wordStatesMap.get(entry?.id || `s:${tok.b || tok.s}`);
           const known = [wState?.status, baseState?.status].some((st) => ['known', 'ignore'].includes(st));
           const metaBlocked = Boolean(warn || gl || idiom || tok.author || ['known', 'ignore'].includes(baseState?.status));
-          const compareAllowed = catalog !== 'current'
+          const compareAllowed = !['v21.12', 'current'].includes(catalog)
             ? (!metaBlocked && kanjiTok && !known && Boolean(pos.localExample) && !isUnrelatedContrastV218(pos))
             : Boolean(
                 readingHelp(pos, { previous: null }, {
@@ -1429,7 +1445,7 @@ function parseCliArgs(argv) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { file, chapterId, partsRange, useCorpus, contrastCatalog } = parseCliArgs(process.argv.slice(2));
-  if (!file || !chapterId || !partsRange) throw new Error('Использование: node scripts/help-results.mjs <backup-or-analytics.json> --chapter mt-220 --parts 1-49 [--contrast-catalog auto|v21.8-v21.11|current] [--no-corpus]');
+  if (!file || !chapterId || !partsRange) throw new Error('Использование: node scripts/help-results.mjs <backup-or-analytics.json> --chapter mt-220 --parts 1-49 [--contrast-catalog auto|v21.8-v21.11|v21.12|current] [--no-corpus]');
   const raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
   const ctx = useCorpus ? await loadChapterContext(chapterId) : null;
   const result = analyzeHelpResults(raw, {

@@ -1,5 +1,5 @@
-import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading, normalizeHiraganaAnswer } from './jp-analyzer.js';
-import { formatRuGloss, analyzeWordContext, selectedSense } from './context-helper.js';
+import { extractKanjiChars, hasKanji, katakanaToHiragana, alignWordReading, normalizeHiraganaAnswer, detectIdioms } from './jp-analyzer.js';
+import { formatRuGloss, analyzeWordContext, selectedSense, termSense, checkedChapters } from './context-helper.js';
 
 const SCENE_DIVIDER_RE = /^[\s\u3000―—─\-=＝*＊・◆◇■□●○※]+$/;
 const STEP_INTERVALS = [1, 4, 10, 20, 40, 80, 140, 240];
@@ -359,6 +359,19 @@ function mergeShortParts(parts, paragraphs, states, target, protectedEnd, maxPar
   return result;
 }
 
+// The sense that may be asked about a word at this place. An expression can only withdraw it:
+// what the whole expression means is shown on the card, but is never an answer for one word.
+function askedSense(at, dict) {
+  const {phraseHint} = analyzeWordContext({...at,idiom:dict?.getIdiom?.(at.tok.idm)});
+  return {phraseHint, sense:phraseHint ? '' : selectedSense(analyzeWordContext(at),at.entry)};
+}
+
+// In a quiz the glossary replaces the dictionary answer, but adds no question that was not there.
+function quizSense(tok, entry, para, tIdx, dict) {
+  const {sense,phraseHint} = askedSense({tok,entry,para,tIdx},dict);
+  return {phraseHint, sense:sense && !tok.reviewSense && termSense(dict?.getGlossary?.(tok.g || tok.s)) || sense};
+}
+
 /**
  * Extracts all word forms & kanji readings encountered inside `[part.start, part.end)`.
  */
@@ -395,7 +408,7 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
 
       const isDaily = entry ? (entry.reg === 'daily' || entry.reg === 'colloquial' || entry.reg === 'business') : false;
       const tIdx = toks.indexOf(tok);
-      const sceneSense = selectedSense(analyzeWordContext({tok,entry,para:paragraphs[pIdx],tIdx}),entry);
+      const {sense:sceneSense,phraseHint} = quizSense(tok,entry,paragraphs[pIdx],tIdx,dict);
       const phrase = toks.slice(Math.max(0,tIdx-3),tIdx+4).map(x=>x.s).join('');
       const wordMeaning = briefSense(sceneSense);
 
@@ -422,7 +435,7 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
         const rInfo = readByChar.get(ch);
         if (!rec.seenWords.has(wordForm)) {
           rec.seenWords.add(wordForm);
-          rec.scenes.set(wordForm,{phrase,sceneSense,wordReading:wordRead});
+          rec.scenes.set(wordForm,{phrase,sceneSense,wordReading:wordRead,inPhrase:!!phraseHint});
           if (rInfo?.valid && wordForm.length >= 2 && !wordForm.includes('々')) {
             rec.seenEntries.push({
               id: entry?.id || '',
@@ -437,6 +450,11 @@ export function extractPartKanjiOccurrences(chapter, part, dict) {
               score: (entry?.c ? 30 : 10) + (wordForm.length === 2 ? 15 : 5)
             });
           }
+        } else if (rec.scenes.get(wordForm).inPhrase && wordMeaning && rec.scenes.get(wordForm).wordReading === wordRead) {
+          // The word came first inside an expression. Standing alone later, it has a meaning to ask.
+          rec.scenes.set(wordForm,{phrase,sceneSense,wordReading:wordRead});
+          const form = rec.seenEntries.find(f => f.surface === wordForm);
+          if (form) Object.assign(form,{meaningRu:wordMeaning,sceneSense,phrase});
         }
         rec.seenWords.add(tok.s);
 
@@ -581,9 +599,9 @@ function studyIndex(dict) {
   if (!rows) return null;
   if (pairIndexes.has(rows)) return pairIndexes.get(rows);
   const pairs = new Map(), byChar = new Map();
-  for (const [word,reading,id,chapter,p,sense,phrase] of rows) {
+  for (const [word,reading,id,chapter,p,sense,phrase,inPhrase] of rows) {
     if (!/^[ぁ-ゖー]+$/.test(reading)) continue;
-    const row = {word,reading,id,chapter,p,sense,phrase};
+    const row = {word,reading,id,chapter,p,sense,phrase,inPhrase};
     pairs.set(word+'|'+reading,row);
     for (const ch of new Set(extractKanjiChars(word))) {
       if (!byChar.has(ch)) byChar.set(ch,[]);
@@ -593,6 +611,38 @@ function studyIndex(dict) {
   const index = {pairs,byChar};
   pairIndexes.set(rows,index);
   return index;
+}
+
+// Does the word stand only inside expressions here? Same matcher and boundary as in the builder:
+// なければならない begins inside しなければ and does not take する away.
+const quotes = new WeakMap();
+function onlyInPhrase(text, word, dict) {
+  const all = dict?.compiledIdioms;
+  if (!all?.length || !text?.includes(word)) return false;
+  if (!quotes.has(all)) quotes.set(all,new Map());
+  const seen = quotes.get(all);
+  if (!seen.has(text)) seen.set(text,detectIdioms(text,all).filter(m=>all.find(x=>x.idx===m.idiomIdx).item.meaning_ru));
+  // A grammar pattern is not a set expression for a kanji word, the builder gives it no hint either.
+  const hits = seen.get(text).filter(m=>m.surface!==word && !(hasKanji(word) && m.expr.startsWith('〜')));
+  for (let i=text.indexOf(word);i>=0;i=text.indexOf(word,i+1))
+    if (!hits.some(m=>m.start<=i && m.end>i)) return false;
+  return true;
+}
+
+// The index keeps the first place of a word. If it stands inside an expression there, its literal gloss
+// is not what the sentence said. Then the meaning comes from the first checked place where the word
+// stands alone, once the reader has been there. Without such a place only the reading is left to ask.
+function rowSense(row, dict, seen) {
+  const gloss = studyEvidence(row.word,row.reading,dict)?.gloss || '', {phrase} = row;
+  if (row.inPhrase) {
+    const [chapter,p,sense,alone] = row.inPhrase.length ? row.inPhrase : [];
+    return sense && seen(chapter,p) ? {gloss:briefSense(sense),phrase:alone} : {gloss:'',phrase};
+  }
+  if (!gloss || row.sense || row.inPhrase===0) return {gloss,phrase};
+  const {words,snippets} = dict.novelHistory;
+  const place = [row.word,...dict.getEntry?.(row.id)?.k || []].flatMap(w=>words?.[w] || [])
+    .find(([c,p])=>c===row.chapter && p===row.p);
+  return {gloss:onlyInPhrase(place ? snippets[place[2]] : row.phrase,row.word,dict) ? '' : gloss,phrase};
 }
 
 export function spokenForm(e,word,reading,dict) {
@@ -627,9 +677,15 @@ export function studyEvidence(word,reading,dict) {
   const everyday = getDictEntriesByWord(word,dict).find(e => spokenForm(e,word,r,dict));
   if (!row && !everyday) return null;
   const e = (row?.id && dict.getEntry(row.id)) || everyday;
-  const gloss = row?.sense ? briefSense(row.sense) : briefSense(selectedSense(null,e));
-  return {row,gloss,common:!!everyday};
+  const own = briefSense(row?.sense || selectedSense(null,e));
+  const term = !row?.sense && own && dict.getGlossary?.(word);
+  return {row,gloss:term ? briefSense(termSense(term)) : own,replaced:term ? own : '',common:!!everyday};
 }
+
+// Was the card saved inside an expression? One saved before the mark existed is judged by its sentence.
+// A sense marked with its own usage (〜で) was matched in the text and stays.
+const savedInPhrase = (card,dict) => card.phraseHint ??
+  (!card.sceneSense?.startsWith('〜') && onlyInPhrase(card.sentence,card.surface,dict));
 
 // Project saved items onto reviewed occurrences, without deleting user records or grades.
 export function applyReadingReviews(words, states, dict) {
@@ -639,12 +695,23 @@ export function applyReadingReviews(words, states, dict) {
   const chapters = dict?.novelHistory?.chapters || [];
   for (const [id,card] of words) {
     if (!card.sentence || !card.chapterId || !Number.isInteger(card.pIdx)) continue;
-    // A row without a reading withdraws the word here, a row with one only that wrong reading.
+    // A row without a reading withdraws the word here, a row with one only that wrong reading,
+    // a row of an expression only the literal meaning.
     const withdrawn = superseded.filter(o=>
       o.chapterId===card.chapterId && o.p===card.pIdx && o.word===card.surface);
     const misread = withdrawn.find(o=>o.reading && o.reading===card.reading);
-    if (card.fromLookup && !card.customSense && (misread || withdrawn.some(o=>!o.reading))) {
+    const automatic = card.fromLookup && !card.customSense;
+    // Saved as a part of an expression, with the reading the index has at this very place: 後ろ髪 has
+    // no literal meaning left to withdraw, and a pause stored earlier ends.
+    const row = card.phraseHint && hasKanji(card.surface) && studyIndex(dict)?.pairs.get(card.surface+'|'+card.reading);
+    const sound = row && row.p===card.pIdx && chapters[row.chapter]?.id===card.chapterId;
+    if (automatic && (misread || (!sound && withdrawn.some(o=>!o.reading && !o.phrase)))) {
       words.set(id,{...card,superseded:true});
+      continue;
+    }
+    if (automatic && ((sound && card.superseded) || withdrawn.some(o=>o.phrase))) {
+      const {superseded:pause,...rest} = card;
+      words.set(id,{...rest,phraseHint:true});
       continue;
     }
     if (misread) {
@@ -664,13 +731,14 @@ export function applyReadingReviews(words, states, dict) {
       const own = same.find(r=>card.reviewed && r.reading===card.reading && r.gloss===card.sceneSense);
       if (own) hit = own;
       else if (same.length!==count || same.some(r=>r.reading!==hit.reading || r.gloss!==hit.gloss)) {
-        if (card.fromLookup && !card.customSense) words.set(id,{...card,superseded:true});
+        // Saved as a part of an expression, the card asks no meaning, whichever of the words it was.
+        if (automatic && !card.phraseHint) words.set(id,{...card,superseded:true});
         continue;
       }
     }
     const changed = card.reading !== hit.reading;
     const corrected = {...card,reading:hit.reading,sceneSense:hit.gloss,
-      ru:card.customSense ? card.ru : hit.gloss,reviewed:true};
+      ru:card.customSense ? card.ru : hit.gloss,reviewed:true,...(card.phraseHint && {phraseHint:false})};
     // An earlier start may have paused the card, and an answer given since then stored the pause.
     delete corrected.superseded;
     words.set(id,corrected);
@@ -713,8 +781,8 @@ export function studyCard(card,dict) {
   if (card.superseded && !card.customSense) return null;
   if (!hasKanji(card.surface || '')) {
     if (card.customSense || !card.fromLookup || card.reviewed) return card;
-    // Part of a set expression: the dictionary gloss is not what the sentence said.
-    if (card.phraseHint) return null;
+    // Part of a set expression, like しれない of かもしれない: the dictionary gloss is not what the sentence said.
+    if (savedInPhrase(card,dict)) return null;
     if (card.surface==='にぎにぎしている' && card.sceneSense!=='сжимает и разжимает пальцы') return null;
     if (card.sceneSense) return card;
     const e = dict?.getEntry?.(card.id);
@@ -728,7 +796,7 @@ export function studyCard(card,dict) {
   const anchored = card.sentence?.includes(card.original || card.surface) && evidence.row;
   if (card.customSense) return card;
   // Saved from a set expression: its literal gloss is not what the sentence said.
-  if (card.phraseHint) return {...card,ru:''};
+  if (card.phraseHint || (card.fromLookup && !card.reviewed && savedInPhrase(card,dict))) return {...card,ru:''};
   if (anchored && card.sceneSense) return {...card,ru:briefSense(card.sceneSense)};
   if (anchored && ['前','目'].includes(card.surface) && card.sentence.split(card.surface).length === 2) {
     const [left,right] = card.sentence.split(card.surface);
@@ -758,16 +826,16 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   const grammar = ['prt','aux-v','aux','conj','int','suf'].includes(entry?.pos);
   const symbolWord = surface==='〆られた' && tok.r==='しめられた' && tok.reviewSense;
   if (!hasHan && !symbolWord && (readingOnly || grammar || !/^[ぁ-ゖァ-ヺー]+$/.test(surface))) return null;
+  const {sense:sceneSense,phraseHint} = askedSense({tok,entry,glossary,para,tIdx},dict);
   // Kana has no reading to practise, so inside a set expression there is nothing left to ask.
-  if (!hasHan && tok.hint) return null;
+  if (!hasHan && phraseHint) return null;
   // Do not infer an inflected pronunciation from a dictionary headword.
   const reading = tok.uncertain ? '' : (tok.r || (!tok.b && (glossary?.reading || entry?.r)) || '');
   const sentence = para.t.map(t=>t.s).join('');
-  const sceneSense = selectedSense(analyzeWordContext({tok,entry,glossary,para,tIdx}),entry);
   const card = {
     id, status:'learning', surface, original:surface, reading, sentence, chapterId, pIdx,
     sceneSense, reg:entry?.reg || (glossary ? 'fantasy' : 'daily'), jlpt:entry?.j || 0,
-    ...(tok.hint ? {phraseHint:true} : {}),
+    phraseHint:!!phraseHint,
     fromLookup:true, reviewed:!!tok.reviewSense, readingOnly, skills:{}, updatedAt:now
   };
   // Save uncertain forms for inspection, but don't bypass the normal study filter.
@@ -780,10 +848,46 @@ export function lookupWordCard({id, tok, entry, glossary, chapterId, pIdx, para,
   return ru ? {...card,reading:symbolWord ? reading : '',ru} : null;
 }
 
+// An automatic card stopped by an expression or a correction of the text must not keep the word from
+// a place where it stands alone. Only a place checked by hand counts: one without a mark may be another
+// expression nobody has marked yet, like わけ in というわけで. The reader's own cards are never moved.
+function resumeLookup(previous, candidate, dict) {
+  const han = hasKanji(candidate.surface);
+  if (previous.status!=='learning' || !previous.fromLookup || previous.customSense || candidate.readingOnly ||
+      previous.surface!==candidate.surface || (han && previous.reading!==candidate.reading) ||
+      !(candidate.reviewed || (han && checkedChapters.has(candidate.chapterId)))) return null;
+  // The record in the database does not know about a pause found at this start,
+  // and the new place has to survive the next one.
+  const restarted = card => {
+    const one = new Map([[card.id,card]]);
+    applyReadingReviews(one,new Map(),dict);
+    return one.get(card.id);
+  };
+  const stopped = restarted(previous), was = studyCard(stopped,dict), now = studyCard(restarted(candidate),dict);
+  if (!now || (was ? was.ru || !now.ru || !savedInPhrase(stopped,dict) : !han && !now.ru)) return null;
+  const {superseded,skills={},past=[],...rest} = previous;
+  const {surface,reading,sentence,chapterId,pIdx,sceneSense,ru,updatedAt} = previous;
+  // Grades of another answer say nothing about this one. They stay in the record, out of the schedule.
+  const {reading:readingSkill,...others} = skills;
+  const same = briefSense(ru || sceneSense)===briefSense(candidate.ru);
+  return {...rest,...candidate,skills:same ? skills : readingSkill ? {reading:readingSkill} : {},
+    past:[...past,{surface,reading,sentence,chapterId,pIdx,sceneSense,ru,updatedAt,...(!same && {skills:others})}]};
+}
+
+// «Учу» or «Знаю» pressed on a part of an expression sets the status. The place, the meaning
+// and the reader's own translation saved elsewhere stay: there is nothing here to replace them with.
+export function manualWordMeta(previous, meta) {
+  if (!meta.phraseHint || meta.customSense || !(previous?.ru || previous?.sceneSense))
+    return {...meta,...(previous?.superseded && {superseded:false})};
+  return {readingOnly:false,...(meta.skills && {skills:meta.skills})};
+}
+
 // A second tap on a revealed token opens the meaning. Preserve all prior grades.
-export function mergeLookupWord(previous, candidate) {
+export function mergeLookupWord(previous, candidate, dict) {
   if (!candidate) return previous;
   if (!previous) return candidate;
+  const resumed = dict && resumeLookup(previous,candidate,dict);
+  if (resumed) return resumed;
   // An old dictionary-only card may contain just a label. Attach the first
   // reviewed example on an explicit lookup, preserving grades and user edits.
   if (previous.status==='learning' && !previous.customSense && !previous.sentence &&
@@ -823,6 +927,8 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
     return !scope || !!scope.get(chapters[chapter]?.id)?.has(p);
   };
   const retryGloss = (o,ev) => {
+    // The glossary replaced this dictionary answer after the mistake was saved.
+    if (ev.replaced && ev.replaced===briefSense(o.gloss)) return ev.gloss;
     if (o.senseVersion===1) return briefSense(o.gloss);
     if (o.phrase && !o.transfer) {
       const hit=dict.novelHistory?.reviewed?.find(r=>r.word===o.word && r.reading===o.wordReading &&
@@ -835,7 +941,7 @@ function reviewPolicy(dict, settings, currentChIdx, maxPara, allowExternal, now,
   const allowed = o => {
     if (o.word==='傍' && o.wordReading==='はた' && !o.phrase?.includes('傍から見')) return false;
     if (o.partSource && dict.novelHistory?.superseded?.some(item=>
-        item.word===o.word && (!item.reading || item.reading===o.wordReading) &&
+        item.word===o.word && !item.phrase && (!item.reading || item.reading===o.wordReading) &&
         item.p===o.partSource.p && item.chapterId===chapters[o.partSource.chapter]?.id)) return false;
     const ev = studyEvidence(o.word,o.wordReading,dict);
     if (!ev || (o.skill==='meaning' && !retryGloss(o,ev))) return false;
@@ -890,7 +996,8 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
 
   // 1b. Words seen in earlier parts/chapters of the novel
   const histArr = studyIndex(dict)?.byChar.get(ch) || [];
-  for (const {chapter,p,word:wordBase,reading:r,id:dictId,phrase} of histArr) {
+  for (const row of histArr) {
+    const {chapter,p,word:wordBase,reading:r,id:dictId,phrase} = row;
     const isEarlierChapter = chapter < currentChIdx;
     const isEarlierPart = chapter === currentChIdx && typeof p === 'number' && p < maxPara;
     if ((policy ? !policy.seen(chapter,p) : !isEarlierChapter && !isEarlierPart) || wordBase.length < 2 || wordBase.includes('々')) continue;
@@ -908,9 +1015,9 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
     const sourceLabel = isEarlierPart ? 'Из прошлых частей' : 'Из прошлых глав';
     novelForms.push({
       id: e?.id || '',
-      surface: wordBase, phrase,
+      surface: wordBase, phrase, row,
       wordReading: r,
-      meaningRu: studyEvidence(wordBase,r,dict)?.gloss || '',
+      meaningRu: '',
       targetReading: mh,
       baseReading: katakanaToHiragana(hit.baseReading || mh),
       readingType: hit.type || '',
@@ -989,9 +1096,10 @@ export function collectKanjiWordForms(ch, occ, dict, currentChIdx = 0, { allowEx
     if (row) {
       const origin = occ?.seenWords?.has(ch) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
       const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
+      const saved = !scene && rowSense(row,dict,policy?.seen || ((c,p)=>c<currentChIdx || (c===currentChIdx && p<maxPara)));
       novelForms.push({surface:ch,wordReading:row.reading,targetReading:row.reading,
-        baseReading:row.reading,meaningRu:scene ? briefSense(scene.sceneSense) : studyEvidence(ch,row.reading,dict)?.gloss || '',
-        phrase:scene?.phrase || row.phrase,fromNovel:true,sourceOrigin:origin,sourceLabel,score:1});
+        baseReading:row.reading,meaningRu:scene ? briefSense(scene.sceneSense) : saved.gloss,
+        phrase:scene ? scene.phrase || row.phrase : saved.phrase,fromNovel:true,sourceOrigin:origin,sourceLabel,score:1});
     }
   }
   novelForms.sort((a, b) => b.score - a.score);
@@ -1152,6 +1260,11 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     preferNovelFirst: sourceTag === 'part', familiarKanjiSet, previous, allowExternal, maxPara, policy
   });
 
+  for (const f of forms) if (f.row) {
+    const {gloss,phrase} = rowSense(f.row,dict,policy.seen);
+    Object.assign(f,{meaningRu:gloss,phrase});
+  }
+
   if (forms[0]) {
     cards.push(makeWordReadingQuestion({
       ch,
@@ -1172,11 +1285,11 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     for (const row of examples) {
       const isEarlierPart = row.chapter === currentChIdx && ((typeof row.p === 'number' && row.p < maxPara) || occ?.seenWords?.has(row.word));
       if (!policy.seen(row.chapter,row.p)) continue;
-      const ev = studyEvidence(row.word,row.reading,dict);
-      if (ev?.gloss) {
+      const {gloss,phrase} = rowSense(row,dict,policy.seen);
+      if (gloss) {
         const origin = occ?.seenWords?.has(row.word) ? 'part' : (isEarlierPart ? 'earlier_part' : 'earlier_chapter');
         const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
-        ref = {surface:row.word,wordReading:row.reading,meaningRu:ev.gloss,phrase:row.phrase,fromNovel:true,sourceOrigin:origin,sourceLabel};
+        ref = {surface:row.word,wordReading:row.reading,meaningRu:gloss,phrase,fromNovel:true,sourceOrigin:origin,sourceLabel};
         break;
       }
     }
@@ -1188,10 +1301,11 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     if (row) {
       const origin = occ?.seenWords?.has(row.word) ? 'part' : (row.chapter === currentChIdx ? 'earlier_part' : 'earlier_chapter');
       const sourceLabel = origin === 'part' ? 'Из этой части' : (origin === 'earlier_part' ? 'Из прошлых частей' : 'Из прошлых глав');
+      const {gloss,phrase} = rowSense(row,dict,policy.seen);
       cards.push({type:'transfer_reading',id:ch+':whole:'+row.word,
-        ch,source:sourceTag,stage:1,fromNovel:true,wholeOnly:true,phrase:row.phrase,sourceOrigin:origin,sourceLabel,
+        ch,source:sourceTag,stage:1,fromNovel:true,wholeOnly:true,phrase,sourceOrigin:origin,sourceLabel,
         formBadge: reviewLabel ? `${reviewLabel} · целиком (${sourceLabel.toLowerCase()})` : `Целиком · ${sourceLabel.toLowerCase()}`,
-        transferWord:row.word,wordReading:row.reading,wordMeaning:studyEvidence(row.word,row.reading,dict)?.gloss || '',
+        transferWord:row.word,wordReading:row.reading,wordMeaning:gloss,
         correct:normalizeHiraganaAnswer(row.reading),options:[]});
     }
   }
@@ -1229,7 +1343,8 @@ function buildKanjiCardBundle({ ch, occ, previous, dict, currentChIdx, familiarK
     const accepted = new Set([q.correct]);
     for (const r of collectAcceptedReadings(q.transferWord,q.wordReading,dict)) {
       const segments = alignWordReading(q.transferWord,r,kanjiMap);
-      const matches = segments.filter(a => a.char === ch && a.matched && a.baseReading && a.tier < 3);
+      const matches = segments.filter(a => a.char === ch && a.matched && a.baseReading &&
+        (a.tier < 3 || (a.type !== 'нанори' && ownReading(q.transferWord,q.wordReading,r,dict))));
       if (matches.length === 1) accepted.add(katakanaToHiragana(matches[0].matched));
     }
     q.acceptedReadings = [...accepted];
@@ -1312,6 +1427,7 @@ export function checkReading(q, input, dict) {
   const word = transfer ? q.transferWord : q.word;
   const primary = transfer ? q.wordReading : q.correct;
   if (q.acceptedReadings?.some(r => normalizeHiraganaAnswer(r) === typed) ||
+      (transfer && !q.wholeOnly && ownKanjiReadings(word, primary, q.ch, dict).includes(typed)) ||
       collectAcceptedReadings(word, primary, dict).includes(typed)) return 'alternate';
   return 'wrong';
 }
@@ -1347,6 +1463,29 @@ function collectAcceptedReadings(word, primaryReading, dict) {
     for (const alt of e.ra || []) add(alt);
   }
   return out;
+}
+
+// A second reading written by hand in our own article (ru-core-overrides or sceneEntries):
+// 七人 is ななにん or しちにん; 十歳 is じゅっさい or じっさい.
+const ownReading = (word,primary,r,dict) => {
+  const p = normalizeHiraganaAnswer(primary);
+  return getDictEntriesByWord(word,dict).some(e =>
+    (e.ownRa || e.id?.startsWith('ov-')) && e.k?.includes(word) && e.ra?.length &&
+    [e.r,...e.ra].map(normalizeHiraganaAnswer).includes(p) &&
+    [e.r,...e.ra].map(normalizeHiraganaAnswer).includes(r));
+};
+
+// Readings of one highlighted kanji backed by an approved whole-word reading in our own article.
+function ownKanjiReadings(word,primary,ch,dict) {
+  if (!word || !primary || !ch || !dict?.kanjiMap) return [];
+  const out = new Set();
+  for (const r of collectAcceptedReadings(word,primary,dict)) {
+    if (!ownReading(word,primary,r,dict)) continue;
+    const matches = alignWordReading(word,r,dict.kanjiMap)
+      .filter(a => a.char === ch && a.matched && a.baseReading && a.type !== 'нанори');
+    if (matches.length === 1) out.add(katakanaToHiragana(matches[0].matched));
+  }
+  return [...out];
 }
 
 function buildCompoundKanjiBreakdown(word, reading, kanjiMap) {
@@ -1389,8 +1528,9 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
   const end = Math.min(paragraphs.length, part?.end ?? paragraphs.length);
 
   const byWord = new Map();
-  const considerWord = (word, rawReading, rawEntry, sceneSense) => {
-    if (!word || !PURE_KANJI_2_4_RE.test(word) || byWord.has(word)) return;
+  const inPhrase = new Set(); // Words met only inside expressions so far.
+  const considerWord = (word, rawReading, rawEntry, {sense:sceneSense,phraseHint} = {}) => {
+    if (!word || !PURE_KANJI_2_4_RE.test(word) || (byWord.has(word) && !(inPhrase.has(word) && sceneSense))) return;
     const chars = [...word];
     if (new Set(chars).size < 2 || word.includes('々')) return;
 
@@ -1412,6 +1552,10 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
     const wordMeaning = briefSense(sceneSense ?? selectedSense(null,primaryEntry));
     const targetHitCount = chars.filter((c) => targetSet.has(c)).length;
     if (targetSet.size > 0 && targetHitCount === 0) return;
+
+    if (byWord.has(word) && byWord.get(word).reading!==read) return;
+    if (phraseHint) inPhrase.add(word);
+    else inPhrase.delete(word);
 
     const acceptedReadings = [read];
     const sc =
@@ -1440,9 +1584,8 @@ export function extractPartCompounds(chapter, part, dict, targetSet = new Set())
       if (tok.uncertain) continue;
       if (PURE_KANJI_2_4_RE.test(surf)) {
         const entry = tok.d ? dict?.getEntry?.(tok.d) : null;
-        considerWord(surf, tok.r || entry?.r || '', entry, selectedSense(analyzeWordContext({
-          tok,entry,para:paragraphs[i],tIdx:paragraphs[i].t.indexOf(tok)
-        }),entry));
+        considerWord(surf, tok.r || entry?.r || '', entry,
+          quizSense(tok,entry,paragraphs[i],paragraphs[i].t.indexOf(tok),dict));
       } else {
         // Handle katakana+kanji nouns such as ラノア魔法大学 -> 魔法大学 if listed cleanly in dictionary
         const matches = surf.match(/[\u4E00-\u9FFF\u3400-\u4DBF]{2,4}/g) || [];

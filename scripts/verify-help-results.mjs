@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { analyzeHelpResults as analyze, loadChapterContext } from './help-results.mjs';
+import { analyzeHelpResults as analyze, loadChapterContext, V2112_CONTRAST_KEYS } from './help-results.mjs';
 import { readingContrasts } from '../app/js/context-helper.js';
 import { report as readingReport } from './reading-results.mjs';
 
@@ -324,7 +325,25 @@ const withV2112 = analyzeHelpResults({
   ]
 });
 assert.equal(withV2112.meta.hasV2111, false);
-assert.equal(withV2112.help.overall.contrast.catalogVersion, 'current');
+assert.equal(withV2112.help.overall.contrast.catalogVersion, 'v21.12');
+
+// v21.12 offered 500 words. A word added later was not on its screen.
+assert.equal(V2112_CONTRAST_KEYS.size, 500);
+// The same words as in commit b8edc97. Removing an old word and adding another keeps the size.
+assert.equal(createHash('sha256').update([...V2112_CONTRAST_KEYS].sort().join('\n')).digest('hex'),
+  'caffc9bf9121c8ab2af5cbc8e2cc36a1ac648f0ed550ebd7459a2952350bee62');
+const tapsOnAdded = (version) => analyzeHelpResults({
+  studyLog: [{ ts: BASE_TS, version, kind: 'lookup', chapterId: 'mt-219', partIdx: 5, wordKey: '1570620|罠|わな', word: '罠', reading: 'わな', pIdx: 78, tIdx: 8, sentenceStart: 0 }]
+}).help.overall.contrast;
+assert.deepEqual(['v21.12', 'v21.13'].map((v) => [tapsOnAdded(v).catalogVersion, tapsOnAdded(v).tappedInspectorPlaces]), [['v21.12', 0], ['current', 1]]);
+// Corpus text scanning for v21.12 must also ignore words added after v21.12.
+const addedChapter = { id: 'mt-219', paragraphs: [{ t: [{ s: 'それは', p: false }, { s: '罠', r: 'わな', d: '1570620' }, { s: 'だ。', p: false }] }] };
+const addedDict = { ...mockDict, getEntry: (id) => (id === '1570620' ? { id: '1570620', k: ['罠'], r: 'わな', ru: ['ловушка'] } : mockDict.getEntry(id)) };
+const scanAdded = (version) => analyzeHelpResults({
+  partProgress: { 'mt-219': { lockedParts: [{ start: 0, end: 1 }] } },
+  studyLog: [{ ts: BASE_TS, version, kind: 'lookup', chapterId: 'mt-219', partIdx: 0, wordKey: '1570620|罠|わな', word: '罠', reading: 'わな', pIdx: 0, tIdx: 1, sentenceStart: 0 }]
+}, { chapterData: addedChapter, dict: addedDict }).help.overall.contrast.textOccurrences;
+assert.deepEqual(['v21.12', 'v21.13'].map((v) => [scanAdded(v).catalog, scanAdded(v).total, scanAdded(v).eligible]), [['v21.12', 0, 0], ['current', 1, 1]]);
 
 // --- A LATER CATALOG MUST NOT REACH EARLIER EVENTS ---
 const oldKeys = new Set(['1578850|行く|いく', '1604800|向かう|むかう', wkA, '1221270|帰る|かえる', '1535880|戻る|もどる', '1259290|見る|みる',
@@ -340,7 +359,7 @@ const mixedCatalogs = analyzeHelpResults({
 }, { chapterData: syntheticChapter, dict: mockDict }).help.overall.contrast;
 assert.equal(mixedCatalogs.catalogVersion, 'mixed');
 assert.equal(mixedCatalogs.tappedInspectorPlaces, 2); // the v21.10 tap on a word added later is not a contrast word
-assert.deepEqual(mixedCatalogs.textOccurrences.byCatalog.map((c) => [c.catalog, c.paragraphsScanned]), [['v21.8-v21.11', 2], ['current', 2]]);
+assert.deepEqual(mixedCatalogs.textOccurrences.byCatalog.map((c) => [c.catalog, c.paragraphsScanned]), [['v21.8-v21.11', 2], ['v21.12', 2]]);
 assert.throws(() => analyzeHelpResults(syntheticBackup, { contrastCatalog: 'v21.7' }));
 
 // --- STRICT DELAYED READING EDGE CASES ---
